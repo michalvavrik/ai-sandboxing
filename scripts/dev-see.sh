@@ -137,10 +137,10 @@ _devsee_check_integrity() {
     local _new="$1" _shown _email _missing _forged="" _count _again
     _shown=$(git -C "$_devsee_src" rev-parse -q --verify "refs/dev-shown/${_devsee_name}^{commit}") || return 0
     _email=$(git -C "$_devsee_src" config user.email 2>/dev/null) || _email=""
-    if ! _count=$(git -C "$_devsee_src" rev-list --count "$_shown" --not "$_new" --remotes=origin --tags) \
-        || ! _missing=$(git -C "$_devsee_src" log --max-count=20 --format='  %h %s' "$_shown" --not "$_new" --remotes=origin --tags) \
+    if ! _count=$(git -C "$_devsee_src" rev-list --count "$_shown" --not "$_new" --remotes=origin) \
+        || ! _missing=$(git -C "$_devsee_src" log --max-count=20 --format='  %h %s' "$_shown" --not "$_new" --remotes=origin) \
         || { [[ -n "$_email" ]] && ! _forged=$(git -C "$_devsee_src" log --format='%h%x1f%ae%x1f%ce%x1f%s' \
-                "$_new" --not "$_shown" --remotes=origin --tags \
+                "$_new" --not "$_shown" --remotes=origin \
                 | awk -F $'\x1f' -v e="${_email,,}" 'tolower($2) == e && tolower($3) == e { print "  " $1 " " $4 }'); }; then
         echo "Error: could not compare the container's branch with what you gave it (refs/dev-shown/${_devsee_name})" >&2
         return 1
