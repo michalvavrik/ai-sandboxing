@@ -1,9 +1,12 @@
 #!/bin/bash
 # dev show — push the host's current branch into a container. Uncommitted host
-# changes are committed first ("sync from host"). The commits are copied to
+# changes are committed first ("sync from host"), then each run of consecutive
+# commits titled "ok" that are your own is squashed into one, on the host
+# branch too (see dev-git-squash-ok.sh). The commits are copied to
 # dev-auto/<name>/main on the automation fork with GitHub issue/PR references
 # removed from their messages (see dev-git-sanitize.sh), then checked out in
-# the container.
+# the container. What was pushed is recorded for dev see's integrity check
+# (_dev_record_shown).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
 
@@ -74,7 +77,12 @@ if ! git diff --cached --quiet; then
 else
     echo "No new changes to commit."
 fi
-_devshow_tree=$(git rev-parse 'HEAD^{tree}')
+# Same tree, so the index and the working tree stay as they are.
+_devshow_head=$(git rev-parse HEAD)
+_devshow_squashed=$("${DEV_SCRIPTS_DIR}/dev-git-squash-ok.sh" "$_devshow_head")
+if [[ "$_devshow_squashed" != "$_devshow_head" ]]; then
+    git update-ref -m "dev show: squash commits titled ok" HEAD "$_devshow_squashed" "$_devshow_head"
+fi
 
 _dev_push_to_container_branch "$_devshow_src_dir" "$_devshow_name" HEAD "$_devshow_repo"
 
@@ -98,16 +106,18 @@ _dev_ssh_cmd "$_devshow_name" \
     "cd /workspace && git fetch origin ${_devshow_branch} && git checkout -B '${_devshow_branch}' FETCH_HEAD"
 _dev_write_base "$_devshow_name" "$_DEV_PUSHED_BASE"
 
-# The container must now have exactly the host's content.
+# The container must now be exactly at the commit the host pushed, which dev
+# see then checks the container's branch against.
 _devshow_state=$(_dev_ssh_cmd "$_devshow_name" \
-    "cd /workspace && git rev-parse 'HEAD^{tree}' && git status --porcelain | head -n 5")
-_devshow_ctree="${_devshow_state%%$'\n'*}"
-_devshow_dirty="${_devshow_state#"$_devshow_ctree"}"
-if [[ "$_devshow_ctree" != "$_devshow_tree" ]]; then
+    "cd /workspace && git rev-parse HEAD && git status --porcelain | head -n 5")
+_devshow_chead="${_devshow_state%%$'\n'*}"
+_devshow_dirty="${_devshow_state#"$_devshow_chead"}"
+if [[ "$_devshow_chead" != "$_DEV_PUSHED_HEAD" ]]; then
     _dev_stop_if_was_stopped "$_devshow_name"
-    echo "Error: the container checked out tree ${_devshow_ctree}, the host has ${_devshow_tree}" >&2
+    echo "Error: the container checked out ${_devshow_chead}, the host pushed ${_DEV_PUSHED_HEAD}" >&2
     exit 1
 fi
+_dev_record_shown "$_devshow_src_dir" "$_devshow_name" "$_DEV_PUSHED_HEAD"
 if [[ -n "${_devshow_dirty//[[:space:]]/}" ]]; then
     echo "WARNING: the container's workspace still has local changes:" >&2
     printf '%s\n' "${_devshow_dirty#$'\n'}" >&2

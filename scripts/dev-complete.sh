@@ -121,7 +121,10 @@ case "$_comp_cmd" in
     enter|rebase|use)
         $_comp_is_opt || _comp_containers
         ;;
-    see|show|pr)
+    see)
+        if $_comp_is_opt; then _comp_emit "-r" "--no-integrity"; else _comp_project_containers; fi
+        ;;
+    show|pr)
         $_comp_is_opt || _comp_project_containers
         ;;
     backport)

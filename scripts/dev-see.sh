@@ -4,7 +4,8 @@
 # host: afterwards the host branch dev-auto/<name>/main and its working tree
 # are exactly the container's workspace. Commits are kept as they are (no
 # squash, no rebase); `dev merge` / `dev squash` later turn them into your own
-# commit on in-review/<feature>.
+# commit on in-review/<feature>. With -r, the last commits are then uncommitted
+# (git reset --soft) for review.
 #
 # Nothing of the host is carried over. Whatever dev-auto/<name>/main had that
 # the container does not — its own commits, uncommitted changes while it is
@@ -13,19 +14,56 @@
 # host's reflog. Uncommitted changes on any other branch are left alone: commit
 # or stash them first.
 #
+# The container may only add commits on top of what dev show / dev . gave it
+# (see _devsee_check_integrity); otherwise nothing on the host changes.
+#
 # For a study container it fetches the files the agents made into a review
 # directory on the host instead, and lists them.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
 
+_devsee_usage() {
+    cat <<'USAGE'
+Usage: dev see [-r [N]] [--no-integrity] [name]
+
+Fetches the container's workspace and checks it out as dev-auto/<name>/main.
+
+  -r [N]          Then uncommit the last N commits (git reset --soft HEAD~N,
+                  N defaults to 1): their changes are staged for review.
+  --no-integrity  Take the container's branch even when it lost or changed
+                  commits that dev show or dev . gave it, or added commits in
+                  your name.
+USAGE
+}
+
 _devsee_name_arg=""
-for _devsee_arg in "$@"; do
-    case "$_devsee_arg" in
-        --help|-h) echo "Usage: dev see [name]"; exit 0 ;;
-        -*) echo "dev see: unknown option '${_devsee_arg}'" >&2; exit 1 ;;
-        *) _devsee_name_arg="$_devsee_arg" ;;
+_devsee_integrity=true
+_devsee_reset=0
+while (( $# > 0 )); do
+    case "$1" in
+        --help|-h) _devsee_usage; exit 0 ;;
+        --no-integrity) _devsee_integrity=false ;;
+        -r)
+            _devsee_reset=1
+            if [[ "${2:-}" =~ ^[0-9]+$ ]]; then
+                _devsee_reset="$2"
+                shift
+            fi
+            ;;
+        -r*)
+            _devsee_reset="${1#-r}"
+            if [[ ! "$_devsee_reset" =~ ^[0-9]+$ ]]; then
+                echo "dev see: -r takes a number of commits, not '${_devsee_reset}'" >&2
+                exit 1
+            fi
+            ;;
+        -*) echo "dev see: unknown option '$1'" >&2; _devsee_usage >&2; exit 1 ;;
+        *) _devsee_name_arg="$1" ;;
     esac
+    shift
 done
+_devsee_reset=$(( 10#$_devsee_reset ))
+readonly _devsee_integrity _devsee_reset
 
 # Only inside the project's source directory, only its containers.
 _devsee_name=$(_dev_resolve_project_container "$_devsee_name_arg")
@@ -38,6 +76,10 @@ readonly _devsee_name
 # only counted. The study directory is not touched — dev merge takes files from
 # the review directory.
 if _dev_container_is_study "$_devsee_name"; then
+    if (( _devsee_reset > 0 )) || [[ "$_devsee_integrity" == false ]]; then
+        echo "Error: ${_devsee_name} is a study container: -r and --no-integrity are for git projects" >&2
+        exit 1
+    fi
     _devsee_study=$(_dev_container_label "$_devsee_name" "dev-source-dir")
     _devsee_review="${DEV_STUDY_SEE_DIR}/${_devsee_name}"
     _dev_ensure_running "$_devsee_name"
@@ -83,6 +125,46 @@ fi
 readonly _devsee_branch="dev-auto/${_devsee_name}/main"
 _devsee_current=$(git -C "$_devsee_src" branch --show-current 2>/dev/null) || _devsee_current=""
 
+# The container may only add commits on top of what dev show / dev . last gave
+# it (refs/dev-shown/<name>, see _dev_record_shown). Every non-upstream commit
+# of that must still be on the fetched branch. A commit id is a hash of the
+# commit and of all history below it, so this catches amended, reordered,
+# squashed and dropped commits without signatures. No commit the container
+# added may be in your name (author and committer are your user.email): yours
+# come only from the host, and dev show squashes your commits titled ok.
+# Before the first dev show / dev . nothing was given, so nothing is checked.
+_devsee_check_integrity() {
+    local _new="$1" _shown _email _missing _forged="" _count _again
+    _shown=$(git -C "$_devsee_src" rev-parse -q --verify "refs/dev-shown/${_devsee_name}^{commit}") || return 0
+    _email=$(git -C "$_devsee_src" config user.email 2>/dev/null) || _email=""
+    if ! _count=$(git -C "$_devsee_src" rev-list --count "$_shown" --not "$_new" --remotes=origin --tags) \
+        || ! _missing=$(git -C "$_devsee_src" log --max-count=20 --format='  %h %s' "$_shown" --not "$_new" --remotes=origin --tags) \
+        || { [[ -n "$_email" ]] && ! _forged=$(git -C "$_devsee_src" log --format='%h%x1f%ae%x1f%ce%x1f%s' \
+                "$_new" --not "$_shown" --remotes=origin --tags \
+                | awk -F $'\x1f' -v e="${_email,,}" 'tolower($2) == e && tolower($3) == e { print "  " $1 " " $4 }'); }; then
+        echo "Error: could not compare the container's branch with what you gave it (refs/dev-shown/${_devsee_name})" >&2
+        return 1
+    fi
+    (( _count > 20 )) && _missing+=$'\n'"  ... and $(( _count - 20 )) more"
+    if [[ -z "$_missing" && -z "$_forged" ]]; then
+        echo "Verified: the container kept every commit you gave it."
+        return 0
+    fi
+    if [[ -n "$_missing" ]]; then
+        echo "Error: the container no longer has these commits you gave it (the agent rewrote, reordered or dropped them, or dev rebase rebased them):" >&2
+        printf '%s\n' "$_missing" >&2
+    fi
+    if [[ -n "$_forged" ]]; then
+        echo "Error: the container added commits in your name (author and committer ${_email}), which only the host makes:" >&2
+        printf '%s\n' "$_forged" >&2
+    fi
+    _again="dev see"
+    (( _devsee_reset > 0 )) && _again+=" -r ${_devsee_reset}"
+    echo "The host is unchanged. The container's branch is on the automation fork as ${_devsee_branch}." >&2
+    echo "To take it anyway: ${_again} --no-integrity ${_devsee_name}" >&2
+    return 1
+}
+
 # Uncommitted changes on another branch would be carried over by the checkout
 # (or block it half-way), and the host would not show the container's state.
 # Refuse before anything is pushed or fetched.
@@ -108,6 +190,17 @@ git -C "$_devsee_src" fetch "$DEV_AUTOMATION_REMOTE" "$_devsee_branch"
 # (the backup below fetches origin to tell host commits from upstream ones).
 _devsee_new=$(git -C "$_devsee_src" rev-parse --verify 'FETCH_HEAD^{commit}')
 readonly _devsee_new
+
+if [[ "$_devsee_integrity" == true ]] && ! _devsee_check_integrity "$_devsee_new"; then
+    _dev_stop_if_was_stopped "$_devsee_name"
+    exit 1
+fi
+if (( _devsee_reset > 0 )) \
+    && ! git -C "$_devsee_src" rev-parse -q --verify "${_devsee_new}~${_devsee_reset}^{commit}" >/dev/null; then
+    _dev_stop_if_was_stopped "$_devsee_name"
+    echo "Error: -r ${_devsee_reset}: ${_devsee_branch} has fewer than $(( _devsee_reset + 1 )) commits" >&2
+    exit 1
+fi
 
 if git -C "$_devsee_src" rev-parse -q --verify "refs/heads/${_devsee_branch}" >/dev/null; then
     # Uncommitted changes on the checked-out branch go into a WIP commit: the
@@ -144,3 +237,8 @@ fi
 _dev_stop_if_was_stopped "$_devsee_name"
 
 echo "Done: ${_devsee_branch} is at $(git -C "$_devsee_src" log -1 --format='%h %s' "$_devsee_new")."
+if (( _devsee_reset > 0 )); then
+    echo "Uncommitted the last ${_devsee_reset} commit(s), their changes are staged:"
+    git -C "$_devsee_src" log --first-parent --max-count="$_devsee_reset" --format='  %h %s' "$_devsee_new"
+    git -C "$_devsee_src" reset -q --soft "${_devsee_new}~${_devsee_reset}"
+fi

@@ -872,6 +872,13 @@ _dev_create_container() {
         fi
     fi
 
+    # A new container has been given nothing yet: forget what an earlier
+    # container of this name was given (one removed without dev delete would
+    # fail dev see). dev recreate puts its own record back.
+    if [[ "$_dev_study" != true && -n "$_dev_template_key" ]]; then
+        _dev_forget_shown "$(_dev_resolve_src_dir "$_dev_template_key" 2>/dev/null || true)" "$_dev_name"
+    fi
+
     _dev_ensure_proxy
 
     # Warn if image is stale (>4 days old)
@@ -1308,8 +1315,10 @@ _dev_default_branch() {
 }
 
 # Set by _dev_push_to_container_branch: the upstream commit the pushed branch
-# is based on (see _dev_write_base).
+# is based on (see _dev_write_base), and the commit pushed (the sanitized copy
+# of <rev>).
 _DEV_PUSHED_BASE=""
+_DEV_PUSHED_HEAD=""
 
 # Push the host's <rev> to <branch> (default dev-auto/<name>/main) on the
 # automation fork. Every commit that is not already on the upstream repo
@@ -1350,11 +1359,30 @@ _dev_push_to_container_branch() {
         _DEV_PUSHED_BASE=$(git -C "$_dev_src_dir" rev-parse -q --verify "${_dev_oldest}^" 2>/dev/null) || _DEV_PUSHED_BASE=""
     fi
     _dev_new=$("${DEV_SCRIPTS_DIR}/dev-git-sanitize.sh" -C "$_dev_src_dir" "$_dev_head" "${_dev_commits[@]}") || return 1
+    _DEV_PUSHED_HEAD="$_dev_new"
 
     echo "Pushing to ${_dev_branch} on ${DEV_AUTOMATION_USER}/${_dev_repo}..."
     GIT_SSH_COMMAND="$(_dev_git_ssh)" \
         git -C "$_dev_src_dir" push -f "$(_dev_automation_remote_url "$_dev_repo")" \
         "${_dev_new}:refs/heads/${_dev_branch}"
+}
+
+# ── What the host gave a container (dev see's integrity check) ───────────────
+# refs/dev-shown/<container> in the project's host repo is the commit dev show
+# or dev . last pushed to the container's branch, as pushed (the sanitized
+# copy). The container may only add commits on top of it: dev see refuses a
+# branch that lost any of its commits that are not upstream. A ref outside
+# refs/heads, so `git branch` and IDEs do not list it; the container cannot
+# touch it.
+_dev_record_shown() {
+    git -C "$1" update-ref "refs/dev-shown/$2" "$3"
+}
+
+# Forget it when the container's branch was replaced by something the host did
+# not push (a PR refresh), or the container is gone. <src-dir> may be "".
+_dev_forget_shown() {
+    [[ -n "$1" ]] || return 0
+    git -C "$1" update-ref -d "refs/dev-shown/$2" 2>/dev/null || true
 }
 
 # Record in /workspace/.base the upstream commit the container's branch is

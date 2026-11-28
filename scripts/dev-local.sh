@@ -105,6 +105,7 @@ if _dev_container_exists "$_devlocal_name"; then
     echo "Refreshing container..."
     _dev_ssh_cmd "$_devlocal_name" \
         "cd /workspace && git fetch origin ${_devlocal_push_branch} && git checkout -B '${_devlocal_push_branch}' FETCH_HEAD"
+    _dev_record_shown "$_devlocal_src_dir" "$_devlocal_name" "$_DEV_PUSHED_HEAD"
     _dev_write_base "$_devlocal_name" "$_DEV_PUSHED_BASE"
 
     _dev_lock_release
@@ -121,6 +122,7 @@ if [[ ! "$_devlocal_branch" =~ ^dev-auto/ ]]; then
 fi
 
 _dev_create_container "$_devlocal_name" "$_devlocal_template_key"
+_dev_record_shown "$_devlocal_src_dir" "$_devlocal_name" "$_DEV_PUSHED_HEAD"
 
 _dev_lock_release
 _devlocal_start

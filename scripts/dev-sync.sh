@@ -52,6 +52,12 @@ ${_devsync_cname}"
             done < <(git -C "$_devsync_src_dir" branch --list "dev-auto/${_devsync_cname}/*" 2>/dev/null)
         fi
     done < <(git -C "$_devsync_src_dir" branch --list 'dev-auto/*' 2>/dev/null)
+    # What dev show gave containers that no longer exist (see _dev_record_shown).
+    while read -r _devsync_shown; do
+        [[ -n "$_devsync_shown" ]] || continue
+        _dev_container_exists "${_devsync_shown#refs/dev-shown/}" \
+            || _dev_forget_shown "$_devsync_src_dir" "${_devsync_shown#refs/dev-shown/}"
+    done < <(git -C "$_devsync_src_dir" for-each-ref --format='%(refname)' 'refs/dev-shown/' 2>/dev/null)
 
     # ── 2. Delete in-review/* with no open PR, once it has also gone stale ──
     # A fresh in-review/<feature> with no PR yet is active work you have not run

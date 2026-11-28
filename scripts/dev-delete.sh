@@ -100,6 +100,7 @@ if [[ -n "$_devdel_template_key" && "$_devdel_study" != true ]]; then
             _devdel_da="${_devdel_da## }"
             _dev_backup_and_delete_branch "$_devdel_src_dir" "$_devdel_da"
         done < <(git -C "$_devdel_src_dir" branch --list "dev-auto/${_devdel_name}/*" 2>/dev/null)
+        _dev_forget_shown "$_devdel_src_dir" "$_devdel_name"
 
         if [[ "$_devdel_has_ir" == true ]]; then
             echo "Kept in-review/${_devdel_feature}."

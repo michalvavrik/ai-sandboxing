@@ -9,6 +9,9 @@
 # The host is not touched: run `dev see` afterwards. `dev merge` / `dev squash`
 # expect their target branch (in-review/*) to be the base the container
 # works on, so rebase that branch on the same upstream before using them.
+# The rebase runs in the container, so dev see cannot vouch for the commits of
+# yours it moved and refuses them without --no-integrity (rebase on the host
+# and dev show the result to keep the check).
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
 
@@ -85,6 +88,6 @@ _devrebase_base=$(_dev_ssh_cmd "$_devrebase_name" "git -C /workspace rev-parse '
 _dev_write_base "$_devrebase_name" "$_devrebase_base"
 
 echo "Rebased on upstream/${_devrebase_default}: $(_dev_ssh_cmd "$_devrebase_name" "cd /workspace && git log -1 --format='%h %s'")"
-echo "Run 'dev see ${_devrebase_name}' to get it on the host."
+echo "Run 'dev see ${_devrebase_name}' to get it on the host (add --no-integrity when the rebase moved commits you gave it with dev show)."
 
 _dev_stop_if_was_stopped "$_devrebase_name"

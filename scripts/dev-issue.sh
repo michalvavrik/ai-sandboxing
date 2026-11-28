@@ -102,6 +102,10 @@ if _dev_container_exists "$_devissue_name"; then
         _dev_ssh_cmd "$_devissue_name" \
             "cd /workspace && git fetch https://github.com/${_devissue_org}/${_devissue_repo}.git ${_devissue_branch} && git checkout -B 'dev-auto/${_devissue_name}/main' FETCH_HEAD && _new=\$(bash /tmp/dev-git-sanitize.sh HEAD ${_devissue_commits}) && git reset -q --soft \"\$_new\""
     fi
+    # The container's branch is now GitHub's, not what dev show gave it.
+    if [[ "$_devissue_type" == "pull" || "$_devissue_type" == "tree" ]]; then
+        _dev_forget_shown "$(_dev_resolve_src_dir "$_devissue_template_key" 2>/dev/null || true)" "$_devissue_name"
+    fi
 
     _dev_lock_release
     [[ "${DEV_SKIP_ENTER:-}" != "1" ]] && _dev_ssh_cmd "$_devissue_name"

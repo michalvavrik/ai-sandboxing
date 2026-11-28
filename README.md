@@ -103,6 +103,7 @@ dev enter fix-auth         # (re-)enter an existing container, starting it if st
 dev recreate fix-auth      # fresh container, preserves workspace and Claude session
 dev delete fix-auth        # save workspace to dev-auto/<name>/main, then remove (--dont-sync to skip)
 dev see fix-auth           # fetch the container's workspace, check out dev-auto/<name>/main on the host
+dev see -r 2               # same, then uncommit the last 2 commits for review (-r alone: 1)
 dev show fix-auth          # push the host's current branch into the container (dev-auto/*, in-review/*)
 dev merge                  # one new commit by you on in-review/<feature> from the last dev see (asks for the message)
 dev merge -m "message"     # same, message given
@@ -172,6 +173,12 @@ dev see                    # host is now on dev-auto/keycloak-53157/main — rev
 dev show                   # edited something? push it back and let the agent continue
 dev see                    # ...
 
+# Review in parts: commit what you checked as "ok", the rest under any other title
+dev see -r 2               # your "not-reviewed" commit and the agent's "WIP sync", staged
+git commit -m ok -- src/A.java src/B.java
+git commit -am not-reviewed
+dev show                   # your consecutive "ok" commits become one
+
 # 3. Looks good: make it your commit and open the PR
 dev merge                  # editor opens for the message; creates in-review/53157, checks it out
 git push -u michalvavrik in-review/53157
@@ -190,13 +197,21 @@ git push --force-with-lease michalvavrik in-review/53157     # or pass -p to dev
 
 Commits whatever the container's workspace has (as the sandbox identity), pushes it to `dev-auto/<container>/main` on the automation fork, fetches it and checks it out in the project's source directory: the host branch and its working tree are then exactly the container's workspace. Commits are kept as they are. Nothing of the host is carried over — if `dev-auto/<container>/main` had anything the container does not (commits of your own, uncommitted changes while it was checked out, which become a `WIP` commit first), that state is backed up to `dev-auto/<container>/backup-see/<timestamp>` on the automation fork and stays in the host's reflog. With uncommitted changes on any other branch `dev see` refuses to run (commit or stash them first); untracked files are left alone.
 
+`dev see -r [N]` then uncommits the last N commits with `git reset --soft HEAD~N`. N is 1 when omitted. Their changes are staged for review, and the uncommitted commits are listed.
+
+**Integrity check.** The container may only add commits on top of what `dev show` or `dev .` gave it. The host records that commit as `refs/dev-shown/<container>` in the source directory. `dev see` refuses the container's branch when one of those commits is gone or changed (amended, reordered, squashed, dropped, or rebased by `dev rebase`). Upstream commits are not checked. It also refuses commits the container added in your name, meaning author and committer are both your `user.email`. A commit id is a hash of the commit and of all history below it, so no signatures are needed. When the check fails, nothing on the host changes. `--no-integrity` takes the branch anyway. Nothing is checked before the first `dev show` or `dev .`, or after a `dev <pr-url>` refresh, which replaces the branch with GitHub's.
+
 ### `dev show`
 
 Pushes the host's current branch into the container, from any branch that belongs to the container: `dev-auto/<container>/main`, `in-review/<feature>` or the branch the container was created from. Uncommitted changes are committed first (`sync from host`). Everything the container's workspace has, committed or not, is backed up to `dev-auto/<container>/backup-show/<timestamp>` and then replaced: afterwards the container's checkout has exactly the content of the host's HEAD (`dev show` verifies that). See [Commit messages and issue links](#commit-messages-and-issue-links) for what exactly is pushed.
 
+Before pushing, `dev show` squashes each run of consecutive commits titled `ok` that are your own (author and committer are your `user.email`) into one commit. It does this on the host branch too, so the host and the container end up on the same commits. The squashed commit has the message and author of the run's first `ok` commit and the content of its last. Commits are never reordered, so an `ok` commit with no other `ok` of yours next to it stays as it is. A branch with merge commits is left alone. When `commit.gpgsign` is set, the squashed commit and your commits above it are signed again.
+
 ### `dev rebase`
 
 Rebases the container's workspace on the latest upstream default branch (`main`/`master` of the project) and pushes the result to `dev-auto/<container>/main`. The workspace is committed and pushed there first, so the state before the rebase stays in the container's reflog; on conflicts the rebase is aborted and the workspace is left as it was. The host is not touched — run `dev see` afterwards. `dev merge` / `dev squash` expect their target branch to be the base the container works on, so rebase `in-review/<feature>` on the same upstream before using them.
+
+The rebase gives the commits `dev show` gave the container new ids, so the next `dev see` refuses them unless you pass `--no-integrity`. To keep the [integrity check](#dev-see), rebase on the host instead (`dev see`, then `git rebase`, then `dev show`).
 
 The first time a container starts, before any code is written, this happens automatically: the entrypoint fast-forwards the workspace to the current upstream default branch, so a fresh container does not begin on a stale `main` (the image is rebuilt every 3 days, and host/GitHub clones can lag too). It runs only for a clean workspace based on that branch — not a PR, not someone else's branch, and never once the workspace already has work of its own, which is left for `dev rebase` — and when the fetch cannot reach upstream (offline) it is skipped and the container starts anyway.
 
@@ -239,6 +254,7 @@ Because the sanitized copy has the same tree, `dev merge` and `dev squash` work 
 | `dev-auto/<container>/main` (host, automation fork) | `dev see`, `dev show`, `dev .`, `dev delete` | the container does not exist |
 | `dev-auto/<container>/backup-{see,show}/<ts>` (automation fork) | `dev see`, `dev show` | the container does not exist, or older than 20 days |
 | `dev-auto/<container>/backup` (automation fork) | the container's [auto-backup](#auto-backup) (snapshots on change, checked every 30 s) | the container does not exist |
+| `refs/dev-shown/<container>` (host, a ref, not a branch) | `dev show`, `dev .` (for the [integrity check](#dev-see)) | the container does not exist |
 | `backup/<feature>/<type>/<timestamp>` (your fork) | before any host branch is deleted | older than 20 days |
 
 ### How branches map to container names
@@ -266,7 +282,7 @@ Runs automatically on login via a systemd user service. Run manually with `dev s
 
 ### `dev delete` behavior
 
-`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace.
+`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. It also deletes `refs/dev-shown/<container>`. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace.
 
 ```bash
 dev delete fix-auth              # save workspace, then delete
@@ -418,7 +434,7 @@ Without a PR (a `dev .` or `dev show` branch, a branch URL), the review is the d
 
 For interactive follow-up (when headless isn't enough): `dev enter` then `claude-resume` — it resumes the Claude session of the last `dev review` in that container (recorded by the review; falls back to the most recent Claude session in `/workspace`). Extra arguments are passed to `claude`, e.g. `claude-resume --model fable`. The session ID is also printed at the end of each review for `claude -r <session-id>`.
 
-Agents are instructed (in the generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` and in the review prompt) to always give the direct URL of any GitHub comment, review, issue, PR, commit or CI run they mention, never just a comment number or a paraphrase. They are also told not to commit on `dev-auto/<container>/main` unless asked — their changes stay uncommitted for `dev see` to pick up; branches for experiments, PoCs or backports are fine — and that the commits, resets and rebases `dev see` / `dev show` / `dev rebase` make on that branch are the user's doing: not to be investigated, repaired or reported. Reviews must not change files or run formatters, and must not report housekeeping (the keycloak `spotless:apply` rule applies only to changes the agent made).
+Agents are instructed (in the generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` and in the review prompt) to always give the direct URL of any GitHub comment, review, issue, PR, commit or CI run they mention, never just a comment number or a paraphrase. They are also told not to commit on `dev-auto/<container>/main` unless asked — their changes stay uncommitted for `dev see` to pick up; branches for experiments, PoCs or backports are fine — never to rewrite or remove the commits already on it (the [integrity check](#dev-see)), and that the commits, resets and rebases `dev see` / `dev show` / `dev rebase` make on that branch are the user's doing: not to be investigated, repaired or reported. Reviews must not change files or run formatters, and must not report housekeeping (the keycloak `spotless:apply` rule applies only to changes the agent made).
 
 ### Review loop (`--loop`)
 

@@ -84,6 +84,14 @@ if [[ "$_devrc_study" != true ]]; then
     export DEV_BASE_COMMIT
     DEV_BASE_COMMIT=$(_dev_ssh_cmd "$_devrc_name" "cat /workspace/.base 2>/dev/null" </dev/null 2>/dev/null) || DEV_BASE_COMMIT=""
 
+    # The fresh container gets the same branch, so what dev show gave the old
+    # one still holds; container creation forgets it, put it back after.
+    _devrc_src=$(_dev_resolve_src_dir "$_devrc_template_key" 2>/dev/null) || _devrc_src=""
+    _devrc_shown=""
+    if [[ -n "$_devrc_src" ]]; then
+        _devrc_shown=$(git -C "$_devrc_src" rev-parse -q --verify "refs/dev-shown/${_devrc_name}") || _devrc_shown=""
+    fi
+
     # Move branch out of dev-auto/name/* before delete cleans it up
     readonly _devrc_repo="${_devrc_template_key#*/}"
     readonly _devrc_remote="git@github.com:${DEV_AUTOMATION_USER}/${_devrc_repo}.git"
@@ -111,6 +119,9 @@ fi
 
 # Create fresh container with same metadata and enter
 _dev_create_container "$_devrc_name" "$_devrc_template_key"
+if [[ -n "${_devrc_shown:-}" ]]; then
+    _dev_record_shown "$_devrc_src" "$_devrc_name" "$_devrc_shown"
+fi
 
 # Restore saved data if any
 if [[ -d "$_devrc_staging/projects" || -d "$_devrc_staging/.reviews" || -d "$_devrc_staging/.gemini" || -n "$_devrc_saved" ]]; then
