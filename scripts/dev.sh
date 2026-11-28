@@ -8,7 +8,7 @@
 #                                  config.local, else api-key)
 
 _dev_usage() {
-    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|rebase|cp|cpout|use|list|pull|sync|install|review|.|<url>}"
+    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|.|<url>}"
     echo ""
     echo "  new <name>     Create and enter a new dev container"
     echo "  enter [name]   Enter an existing container (starts it if stopped)"
@@ -24,7 +24,6 @@ _dev_usage() {
     echo "                 (study container: merge [path...] copies its files into your directory)"
     echo "  squash [-p] [name]  Fold the last dev see into the HEAD commit of in-review/<feature>"
     echo "                 (merge/squash -p: then force-push in-review/<feature> to your fork)"
-    echo "  rebase [name]  Rebase container workspace on latest upstream main"
     echo "  backport <pr-url> [-b <X.Y>]  Backport a merged PR to a maintenance branch"
     echo "  pr [name]      Open a PR from a container (backport containers for now)"
     echo "  cp [--to <dir>] <path>  Copy files/dirs into container (default: /tmp/workspace)"
@@ -75,7 +74,7 @@ _dev_dispatch() {
     local _dev_cmd="$1"
     shift
     case "$_dev_cmd" in
-        new|enter|recreate|delete|see|show|merge|rebase|cp|cpout|review|backport|pr)
+        new|enter|recreate|delete|see|show|merge|cp|cpout|review|backport|pr)
             _dev_sub "dev-${_dev_cmd}.sh" "$@"
             ;;
         squash)

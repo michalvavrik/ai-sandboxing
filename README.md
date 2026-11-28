@@ -109,7 +109,6 @@ dev merge                  # one new commit by you on in-review/<feature> from t
 dev merge -m "message"     # same, message given
 dev squash                 # fold the last dev see into the HEAD commit of in-review/<feature>
 dev squash -p              # same, then force-push in-review/<feature> to your fork (dev merge -p too)
-dev rebase fix-auth        # rebase container workspace on latest upstream main
 dev cp ~/docs/analysis.md  # copy files/dirs into container's /tmp/workspace
 dev cp --to /workspace f.patch # copy into a specific container directory
 dev cpout pom.xml          # copy from container (relative to /workspace)
@@ -199,7 +198,7 @@ Commits whatever the container's workspace has (as the sandbox identity), pushes
 
 `dev see -r [N]` then uncommits the last N commits with `git reset --soft HEAD~N`. N is 1 when omitted. Their changes are staged for review, and the uncommitted commits are listed.
 
-**Integrity check.** The container may only add commits on top of what `dev show` or `dev .` gave it. The host records that commit as `refs/dev-shown/<container>` in the source directory. `dev see` refuses the container's branch when one of those commits is gone or changed (amended, reordered, squashed, dropped, or rebased by `dev rebase`). Upstream commits are not checked. It also refuses commits the container added in your name, meaning author and committer are both your `user.email`. A commit id is a hash of the commit and of all history below it, so no signatures are needed. When the check fails, nothing on the host changes. `--no-integrity` takes the branch anyway. Nothing is checked before the first `dev show` or `dev .`, or after a `dev <pr-url>` refresh, which replaces the branch with GitHub's.
+**Integrity check.** The container may only add commits on top of what `dev show` or `dev .` gave it. The host records that commit as `refs/dev-shown/<container>` in the source directory. `dev see` refuses the container's branch when one of those commits is gone or changed (amended, reordered, squashed, rebased or dropped). Upstream commits are not checked. It also refuses commits the container added in your name, meaning author and committer are both your `user.email`. A commit id is a hash of the commit and of all history below it, so no signatures are needed. When the check fails, nothing on the host changes. `--no-integrity` takes the branch anyway. Nothing is checked before the first `dev show` or `dev .`, or after a `dev <pr-url>` refresh, which replaces the branch with GitHub's.
 
 ### `dev show`
 
@@ -207,13 +206,9 @@ Pushes the host's current branch into the container, from any branch that belong
 
 Before pushing, `dev show` squashes each run of consecutive commits titled `ok` that are your own (author and committer are your `user.email`) into one commit. It does this on the host branch too, so the host and the container end up on the same commits. The squashed commit has the message and author of the run's first `ok` commit and the content of its last. Commits are never reordered, so an `ok` commit with no other `ok` of yours next to it stays as it is. A branch with merge commits is left alone. When `commit.gpgsign` is set, the squashed commit and your commits above it are signed again.
 
-### `dev rebase`
+### First start on the current upstream
 
-Rebases the container's workspace on the latest upstream default branch (`main`/`master` of the project) and pushes the result to `dev-auto/<container>/main`. The workspace is committed and pushed there first, so the state before the rebase stays in the container's reflog; on conflicts the rebase is aborted and the workspace is left as it was. The host is not touched — run `dev see` afterwards. `dev merge` / `dev squash` expect their target branch to be the base the container works on, so rebase `in-review/<feature>` on the same upstream before using them.
-
-The rebase gives the commits `dev show` gave the container new ids, so the next `dev see` refuses them unless you pass `--no-integrity`. To keep the [integrity check](#dev-see), rebase on the host instead (`dev see`, then `git rebase`, then `dev show`).
-
-The first time a container starts, before any code is written, this happens automatically: the entrypoint fast-forwards the workspace to the current upstream default branch, so a fresh container does not begin on a stale `main` (the image is rebuilt every 3 days, and host/GitHub clones can lag too). It runs only for a clean workspace based on that branch — not a PR, not someone else's branch, and never once the workspace already has work of its own, which is left for `dev rebase` — and when the fetch cannot reach upstream (offline) it is skipped and the container starts anyway.
+The first time a container starts, before any code is written, the entrypoint fast-forwards the workspace to the current upstream default branch, so a fresh container does not begin on a stale `main` (the image is rebuilt every 3 days, and host/GitHub clones can lag too). It runs only for a clean workspace based on that branch — not a PR, not someone else's branch, and never once the workspace already has work of its own — and when the fetch cannot reach upstream (offline) it is skipped and the container starts anyway.
 
 ### `dev backport`
 
@@ -326,9 +321,6 @@ dev .                      # alternative: re-syncs and re-enters
 
 # Repeat steps 2–4 as needed
 
-# If upstream main has advanced:
-dev rebase                 # rebase the container's workspace on upstream main, then dev see
-
 # 5. Finish — your commit on in-review/my-feature, then push it yourself
 dev merge                  # asks for the message; checks out in-review/my-feature
 git push -u michalvavrik in-review/my-feature
@@ -378,7 +370,7 @@ dev merge notes/lecture-03.md   # also take a file that replaces one of yours (y
 - **Your own instructions**: an `AGENTS.md` in the study directory is part of the agents' instructions. Claude Code loads instruction files at startup only from `/workspace` and its parents, so a file under `/workspace/<subject>` would otherwise be seen only once Claude reads something there; the generated instructions therefore import it (`@/workspace/<subject>/AGENTS.md`, expanded at every session start) and tell Bob and Gemini to read it first. The file is checked when the container starts: one added later counts after a restart. Edits to it on the host are picked up by the next session, since the material is a live mount.
 - **`dev see` fetches it for review**: the agents' files (only regular files, read-only, at most what the container's disk holds) replace `~/.cache/dev-sandbox-see/<container>/` (one copy per container, never more; `dev delete` removes it, `dev sync` too once it is 20 days old), and are listed newest first against your directory — `A` new, `M` replaces a file of yours (same relative path, other content); files identical to yours are only counted. Open them there (Anki can import a deck from there, a PDF prints from there); compare a changed file with `diff -u ~/education/psychology/<path> ~/.cache/dev-sandbox-see/<container>/<path>`. Your directory is not touched.
 - **`dev merge [path...]` takes them into your directory**, from what the last `dev see` fetched (so only what you could look at), at the same relative paths (as `dev see` lists them, relative to `/workspace`; tab completion offers them). Without paths it takes only the new files and lists those it left out; a file that replaces one of yours is taken only when you name it or a directory it is in, and your versions are saved to `~/.local/share/dev-sandbox-saved/<container>-merge-<timestamp>-*.tar.gz` first (`dev sync` deletes them after 20 days). Nothing is ever deleted from your directory. `dev cpout <path>` still copies anything anywhere.
-- `dev show` has nothing to do (the material is live); `dev squash` and `dev rebase` refuse. Like for git projects, `dev see`, `dev show` and `dev merge` run only inside the study directory, for its containers.
+- `dev show` has nothing to do (the material is live); `dev squash` refuses. Like for git projects, `dev see`, `dev show` and `dev merge` run only inside the study directory, for its containers.
 - **No git, no GitHub.** The container's git bridge refuses every repository, it has no auto-backup branch, and `dev sync` / `dev pull` skip study templates. So `dev delete` first saves the workspace (without the material) to `~/.local/share/dev-sandbox-saved/<name>-<timestamp>-*.tar.gz`, kept 20 days like the other backups (pruned by `dev sync`), and does not delete the container when that fails (`--dont-sync` skips the save). `dev recreate` saves the workspace the same way and unpacks it into the new container.
 - Your directory may be a git repository of its own (history of your notes, no remote needed); the container gets it read-only with the rest, dev never uses it.
 - Host files show up root-owned in the VM: a file only you can read (mode 600) is not readable by the agents.
@@ -430,11 +422,11 @@ Edit these files to improve prompts over time. `--prompt` replaces only the agen
 
 A positional argument that is neither a URL, `.`, nor the name of a container is a follow-up question for the last review session in the current container; `--loop` and `--prompt` are refused there. Study containers have no code to review.
 
-Without a PR (a `dev .` or `dev show` branch, a branch URL), the review is the diff between the branch and the upstream commit it is based on, uncommitted edits in the container included. The host records that commit in the container's `/workspace/.base` whenever it pushes the branch (`dev .`, `dev show`; `dev rebase` moves it to the new upstream tip, `dev recreate` keeps it; a branch-URL container asks GitHub for it), because the workspace is a shallow clone in which git cannot find the merge base of a branch that started from a commit older than the clone. The prompt tells the reviewer to use `.base`, `gh pr diff` for a PR, and only otherwise to guess.
+Without a PR (a `dev .` or `dev show` branch, a branch URL), the review is the diff between the branch and the upstream commit it is based on, uncommitted edits in the container included. The host records that commit in the container's `/workspace/.base` whenever it pushes the branch (`dev .`, `dev show`; `dev recreate` keeps it; a branch-URL container asks GitHub for it), because the workspace is a shallow clone in which git cannot find the merge base of a branch that started from a commit older than the clone. The prompt tells the reviewer to use `.base`, `gh pr diff` for a PR, and only otherwise to guess.
 
 For interactive follow-up (when headless isn't enough): `dev enter` then `claude-resume` — it resumes the Claude session of the last `dev review` in that container (recorded by the review; falls back to the most recent Claude session in `/workspace`). Extra arguments are passed to `claude`, e.g. `claude-resume --model fable`. The session ID is also printed at the end of each review for `claude -r <session-id>`.
 
-Agents are instructed (in the generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` and in the review prompt) to always give the direct URL of any GitHub comment, review, issue, PR, commit or CI run they mention, never just a comment number or a paraphrase. They are also told not to commit on `dev-auto/<container>/main` unless asked — their changes stay uncommitted for `dev see` to pick up; branches for experiments, PoCs or backports are fine — never to rewrite or remove the commits already on it (the [integrity check](#dev-see)), and that the commits, resets and rebases `dev see` / `dev show` / `dev rebase` make on that branch are the user's doing: not to be investigated, repaired or reported. Reviews must not change files or run formatters, and must not report housekeeping (the keycloak `spotless:apply` rule applies only to changes the agent made).
+Agents are instructed (in the generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` and in the review prompt) to always give the direct URL of any GitHub comment, review, issue, PR, commit or CI run they mention, never just a comment number or a paraphrase. They are also told not to commit on `dev-auto/<container>/main` unless asked — their changes stay uncommitted for `dev see` to pick up; branches for experiments, PoCs or backports are fine — never to rewrite or remove the commits already on it (the [integrity check](#dev-see)), and that the commits and resets `dev see` / `dev show` make on that branch are the user's doing: not to be investigated, repaired or reported. Reviews must not change files or run formatters, and must not report housekeeping (the keycloak `spotless:apply` rule applies only to changes the agent made).
 
 ### Review loop (`--loop`)
 
@@ -598,7 +590,7 @@ It records progress to `/mnt/bounded/backup/{status,log}` on the bounded disk, w
 
 ### Unclean stops
 
-`podman stop` ends in a SIGKILL of the microVM (its PID 1 ignores SIGTERM), and a hard stop throws away whatever the guest had not flushed to the bounded disk — git files written seconds earlier can come back zero-length. Two safeguards: a `dev` command that started a stopped container (`dev see`, `dev show`, `dev rebase`, ...) runs `sync` inside it before stopping it again, and at every start the entrypoint runs the same repairs as the sync behind `dev see` (`scripts/dev-workspace-sync.sh --repair`: zeroed `HEAD`, index, refs and objects, stale lock files; a zeroed branch ref is restored from its reflog). A workspace that is still unusable never prevents the container from starting — a warning is printed and sshd comes up, so `dev show` or `dev recreate` can restore it.
+`podman stop` ends in a SIGKILL of the microVM (its PID 1 ignores SIGTERM), and a hard stop throws away whatever the guest had not flushed to the bounded disk — git files written seconds earlier can come back zero-length. Two safeguards: a `dev` command that started a stopped container (`dev see`, `dev show`, ...) runs `sync` inside it before stopping it again, and at every start the entrypoint runs the same repairs as the sync behind `dev see` (`scripts/dev-workspace-sync.sh --repair`: zeroed `HEAD`, index, refs and objects, stale lock files; a zeroed branch ref is restored from its reflog). A workspace that is still unusable never prevents the container from starting — a warning is printed and sshd comes up, so `dev show` or `dev recreate` can restore it.
 
 If the whole mechanism fails and the container won't even start, the workspace still lives in the disk image's fuse-overlay upperdir (`~/.local/share/dev-sandbox-disks/<name>.img`, dir `ws-upper`; dir `ws-study` for study containers) and can be recovered read-only with `debugfs`.
 

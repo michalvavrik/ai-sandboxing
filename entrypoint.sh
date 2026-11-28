@@ -586,7 +586,7 @@ This is a disposable VM. Nothing you do here changes files on the host: everythi
 
 ## Git
 - \`dev-auto/$(hostname)/main\` is the working branch. The user looks at it from the host: their \`dev see\` takes whatever is checked out here, committed or not. Do not commit on it unless the user asks you to — leave your changes uncommitted in the working tree. Never rewrite or remove the commits already on it (no amend, rebase, squash or reset to an older commit): the user's \`dev see\` refuses a branch whose existing commits changed. Never reference a GitHub PR or issue in a commit message.
-- The user syncs this branch with the host through \`dev\` commands (dev see, dev show, dev rebase). Those add commits such as "WIP sync", "sync from host", "backup" or "pre-rebase save", push them to origin, reset or rebase the branch, and can change \`git status\`, \`git log\` and even your uncommitted edits between your turns (replaced edits are backed up on the fork). All of that is the user's doing and intended — not yours, not a subagent's, not a bug. Do not investigate, explain, apologize for, undo or repair it, and do not mention it unless the user asks: just continue from the current state of the working tree.
+- The user syncs this branch with the host through \`dev\` commands (dev see, dev show). Those add commits such as "WIP sync", "sync from host" or "backup", push them to origin, reset the branch, and can change \`git status\`, \`git log\` and even your uncommitted edits between your turns (replaced edits are backed up on the fork). All of that is the user's doing and intended — not yours, not a subagent's, not a bug. Do not investigate, explain, apologize for, undo or repair it, and do not mention it unless the user asks: just continue from the current state of the working tree.
 - You may create branches for experiments, PoCs, backports and the like and commit on them; name them \`dev-auto/$(hostname)/<name>\` (only branches under \`dev-auto/$(hostname)/\` can be pushed to origin). When you are done with such a branch, check out \`dev-auto/$(hostname)/main\` again unless told otherwise.
 
 ## GitHub links
@@ -745,8 +745,8 @@ AGENTSMD
     # would otherwise start on a main that is up to 3 days stale. Done only when
     # nothing has been written yet (HEAD still at the branch's base): a plain
     # fast-forward, no commits to replay and no conflicts. A workspace that
-    # already carries work is left for 'dev rebase'. Never fatal — like the rest
-    # of first-run setup, any failure is skipped and the container still starts.
+    # already carries work is left alone. Never fatal — like the rest of
+    # first-run setup, any failure is skipped and the container still starts.
     _auto_freshen_main() {
         local _def _tip _head _base _recorded
         _def=$(runuser -u dev -- bash -c "cd /workspace && git ls-remote --symref upstream HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD\$|\1|p'") || _def=""
@@ -763,7 +763,7 @@ AGENTSMD
         _recorded=$(runuser -u dev -- cat /workspace/.base 2>/dev/null) || _recorded=""
         if [[ "$_recorded" =~ ^[0-9a-f]{40}$ ]]; then _base="$_recorded"; fi
         if [ "$_head" != "$_base" ]; then
-            echo "  skipped: the workspace already has work (run 'dev rebase' to update it)"
+            echo "  skipped: the workspace already has work"
             return 0
         fi
         if [ "$_base" = "$_tip" ]; then return 0; fi

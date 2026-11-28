@@ -151,7 +151,7 @@ _devsee_check_integrity() {
         return 0
     fi
     if [[ -n "$_missing" ]]; then
-        echo "Error: the container no longer has these commits you gave it (the agent rewrote, reordered or dropped them, or dev rebase rebased them):" >&2
+        echo "Error: the container no longer has these commits you gave it (the agent rewrote, reordered or dropped them):" >&2
         printf '%s\n' "$_missing" >&2
     fi
     if [[ -n "$_forged" ]]; then

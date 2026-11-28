@@ -18,7 +18,7 @@ _comp_cur="${_comp_words[_comp_cword]:-}"
 _comp_prev=""
 (( _comp_cword >= 1 )) && _comp_prev="${_comp_words[_comp_cword-1]}"
 
-_COMP_COMMANDS="new enter recreate delete see show merge squash rebase cp cpout use list pull sync install review backport pr ."
+_COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout use list pull sync install review backport pr ."
 _COMP_AGENTS="claude bob agy"
 _COMP_MODELS="opus fable flash pro"
 _COMP_LOOPS="normal best all bob flash pro opus fable"
@@ -118,7 +118,7 @@ case "$_comp_cmd" in
     new)
         $_comp_is_opt && _comp_emit "--auth-method="
         ;;
-    enter|rebase|use)
+    enter|use)
         $_comp_is_opt || _comp_containers
         ;;
     see)
