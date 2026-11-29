@@ -23,7 +23,7 @@ _COMP_AGENTS="claude bob agy"
 _COMP_MODELS="opus fable flash pro"
 _COMP_LOOPS="normal best all bob flash pro opus fable"
 _COMP_AUTH="api-key vertex"
-_COMP_REVIEW_OPTS="--loop= --agent= --model= --prompt --append-to-prompt --auth-method="
+_COMP_REVIEW_OPTS="--loop= --agent= --model= --prompt --append-to-prompt --auth-method= --pi"
 
 _comp_emit() { local _w; for _w in "$@"; do printf '%s\n' "$_w"; done; }
 _comp_values() { local _p="$1" _w; shift; for _w in "$@"; do printf '%s%s\n' "$_p" "$_w"; done; }
@@ -66,6 +66,7 @@ _comp_remote_paths() {
 # ── Option values ─────────────────────────────────────────────────────────────
 case "$_comp_cur" in
     --auth-method=*) _comp_values "--auth-method=" $_COMP_AUTH; exit 0 ;;
+    --pi=*)          _comp_values "--pi=" on off; exit 0 ;;
     --agent=*)       _comp_values "--agent=" $_COMP_AGENTS; exit 0 ;;
     --model=*)       _comp_values "--model=" $_COMP_MODELS; exit 0 ;;
     --loop=*)
@@ -103,7 +104,7 @@ done
 
 if [[ -z "$_comp_cmd" ]]; then
     if [[ "$_comp_cur" == -* ]]; then
-        _comp_emit "--auth-method="
+        _comp_emit "--auth-method=" "--pi"
     else
         _comp_emit $_COMP_COMMANDS
     fi
@@ -116,7 +117,7 @@ _comp_is_opt=false
 
 case "$_comp_cmd" in
     new)
-        $_comp_is_opt && _comp_emit "--auth-method="
+        $_comp_is_opt && _comp_emit "--auth-method=" "--pi"
         ;;
     enter|use)
         $_comp_is_opt || _comp_containers
@@ -142,7 +143,7 @@ case "$_comp_cmd" in
         fi
         ;;
     recreate)
-        if $_comp_is_opt; then _comp_emit "--auth-method="; else _comp_containers; fi
+        if $_comp_is_opt; then _comp_emit "--auth-method=" "--pi" "--pi=off"; else _comp_containers; fi
         ;;
     delete)
         if $_comp_is_opt; then _comp_emit "--dont-sync"; else _comp_containers; fi

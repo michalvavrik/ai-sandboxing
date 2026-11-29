@@ -163,6 +163,25 @@ claude-model() {
 }
 MODELS
 
+# ── pi (all sessions) ────────────────────────────────────────────────────────
+# PI_OFFLINE: pi contacts nothing but the host proxy. Without it, interactive pi
+# fetches its model catalog from pi.dev (every 4 hours), checks pi.dev for a
+# new version and for package updates, and downloads rg and fd from GitHub when
+# they are missing. The image brings all of that instead: pi, its catalog of
+# models and rg and fd are updated with it (`pi update` cannot change the
+# root-owned install anyway). In a container created without --pi the host
+# proxy refuses pi's requests; say so up front instead of at the first prompt.
+echo 'export PI_OFFLINE=1' >> /etc/profile.d/dev-sandbox.sh
+if [[ "${DEV_PI:-off}" != "on" ]]; then
+    cat >> /etc/profile.d/dev-sandbox.sh <<'PIOFF'
+pi() {
+    echo "pi is not enabled in this container: the host proxy refuses its API requests." >&2
+    echo "To enable it, run on the host: dev recreate --pi $(hostname)" >&2
+    return 1
+}
+PIOFF
+fi
+
 _has_profile() { [[ ",${DEV_PROFILES:-}," == *",$1,"* ]]; }
 
 if _has_profile go; then
@@ -372,6 +391,45 @@ if [ -d /opt/dev-keys ]; then
     fi
 fi
 
+# ── pi via host proxy with the Anthropic API key (containers created with --pi)
+# The key stays on the host: dev-proxy.py replaces pi's placeholder with it.
+# pi ignores ANTHROPIC_BASE_URL, so it never reaches Claude Code's subscription
+# route; its own base URL and key come from ~/.pi/agent/models.json, merged so
+# that the rest of the file survives restarts. Message threads (only new
+# messages are sent each turn) are on by default only for api.anthropic.com,
+# because a proxy that drops the request's `thread` field would lose the
+# conversation; dev-proxy.py relays the body unchanged. Written as dev: /home/dev
+# is the agent's, and root must not follow a symlink planted there.
+if [[ "${DEV_PI:-off}" == "on" ]]; then
+    if runuser -u dev -- bash -s -- "http://host.internal:${PROXY_PORT}/pi-anthropic" <<'PIMODELS'
+set -eu
+_f=/home/dev/.pi/agent/models.json
+mkdir -p "${_f%/*}"
+_cur='{}'
+if [ -s "$_f" ]; then
+    if jq -e 'type == "object"' "$_f" >/dev/null 2>&1; then
+        _cur=$(cat "$_f")
+    else
+        mv -f "$_f" "$_f.invalid"
+        echo "WARNING: ~/.pi/agent/models.json was not a JSON object, moved to models.json.invalid" >&2
+    fi
+fi
+if ! printf '%s' "$_cur" | jq --arg url "$1" '.providers = ((.providers | objects) // {})
+    | .providers.anthropic = (((.providers.anthropic | objects) // {})
+        + {baseUrl: $url, apiKey: "sandbox-proxy"}
+        | .compat = (((.compat | objects) // {}) + {supportsMessageThreads: true}))' > "$_f.tmp"; then
+    rm -f "$_f.tmp"
+    exit 1
+fi
+mv -f "$_f.tmp" "$_f"
+PIMODELS
+    then
+        echo "pi auth: Anthropic API key via host proxy"
+    else
+        echo "WARNING: could not configure pi (~/.pi/agent/models.json)" >&2
+    fi
+fi
+
 # ── Study workspace (profile study: no git, no GitHub) ───────────────────────
 # /workspace is a plain directory on the bounded disk that holds only what the
 # agents make. The study material — the host directory, mounted read-only at
@@ -407,7 +465,7 @@ if _has_profile study; then
     # subdirectory's load only once Claude reads a file there. The @ line is
     # Claude Code's import syntax — in this user-level file it is expanded at
     # every session start with no approval — so the file is in context from the
-    # first prompt. For Bob and Gemini the sentence says to read it first.
+    # first prompt. For Bob, Gemini and pi the sentence says to read it first.
     # Checked at every start: an AGENTS.md added later counts after a restart.
     _project_md=""
     if [ -f "/workspace/${_subject}/AGENTS.md" ]; then
@@ -417,7 +475,7 @@ if _has_profile study; then
 @/workspace/${_subject}/AGENTS.md"
     fi
 
-    runuser -u dev -- bash -c 'mkdir -p /home/dev/.claude /home/dev/.bob /home/dev/.gemini && tee /home/dev/.claude/CLAUDE.md /home/dev/.bob/AGENTS.md /home/dev/.gemini/GEMINI.md >/dev/null' <<AGENTSMD
+    runuser -u dev -- bash -c 'mkdir -p /home/dev/.claude /home/dev/.bob /home/dev/.gemini /home/dev/.pi/agent && tee /home/dev/.claude/CLAUDE.md /home/dev/.bob/AGENTS.md /home/dev/.gemini/GEMINI.md /home/dev/.pi/agent/AGENTS.md >/dev/null' <<AGENTSMD
 # Study environment: ${_subject}
 
 This is a sandbox VM for studying ${_subject} with the user. Nothing you do here changes files on their machine: they decide what to copy out of it.
@@ -566,7 +624,7 @@ When you have changed code, run `mvn spotless:apply` from /workspace before runn
             _m2_note=' ~/.m2/repository is a private writable layer over the host'"'"'s read-only Maven cache: use it freely, nothing reaches the host.'
         fi
 
-        runuser -u dev -- bash -c 'mkdir -p /home/dev/.claude /home/dev/.bob /home/dev/.gemini && tee /home/dev/.claude/CLAUDE.md /home/dev/.bob/AGENTS.md /home/dev/.gemini/GEMINI.md >/dev/null' <<AGENTSMD
+        runuser -u dev -- bash -c 'mkdir -p /home/dev/.claude /home/dev/.bob /home/dev/.gemini /home/dev/.pi/agent && tee /home/dev/.claude/CLAUDE.md /home/dev/.bob/AGENTS.md /home/dev/.gemini/GEMINI.md /home/dev/.pi/agent/AGENTS.md >/dev/null' <<AGENTSMD
 # Sandbox environment for ${_org}/${_repo}
 
 This is a disposable VM. Nothing you do here changes files on the host: everything mounted from it (/opt/project-src, ...) is read-only.${_m2_note} There is nothing on the host to protect, restore or report about.

@@ -2,10 +2,13 @@
 # that DEV_LAST_CONTAINER (the remembered current container) lives in the
 # calling shell. Not meant to be executed directly.
 #
-# Global option (anywhere on the command line, never seen by subcommands):
+# Global options (anywhere on the command line, never seen by subcommands):
 #   --auth-method=vertex|api-key   Claude Code auth for containers created by
 #                                  this command (default: DEV_AUTH_METHOD from
 #                                  config.local, else api-key)
+#   --pi, --pi=on|off              Whether containers created by this command
+#                                  may use pi with the Anthropic API key
+#                                  (default: DEV_PI from config.local, else off)
 
 _dev_usage() {
     echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|.|<url>}"
@@ -43,6 +46,8 @@ _dev_usage() {
     echo ""
     echo "  --auth-method=vertex|api-key  Claude Code auth for newly created containers"
     echo "                 (default: DEV_AUTH_METHOD from config.local, else api-key)"
+    echo "  --pi, --pi=on|off  Newly created containers may use pi with the Anthropic API key"
+    echo "                 kept on the host (default: DEV_PI from config.local, else off)"
     echo ""
     echo "The container a command works with is remembered per terminal: after 'dev new foo'"
     echo "or 'dev enter foo', 'dev see', 'dev review', 'dev cp' ... apply to foo."
@@ -141,29 +146,38 @@ _dev_dispatch() {
 }
 
 _dev_main() {
-    local _dev_dir _dev_cmd _dev_rest=() _dev_a _dev_state _dev_rc _dev_new _dev_auth_actual
+    local _dev_dir _dev_cmd _dev_rest=() _dev_a _dev_state _dev_rc _dev_new _dev_auth_actual _dev_pi_actual
     _dev_dir="$(dirname "${BASH_SOURCE[0]}")"
-    _dev_cmd="${1:-help}"
-    shift 2>/dev/null || true
 
-    unset DEV_AUTH_METHOD_OVERRIDE
+    # The overrides live in the calling shell (this file is sourced): every
+    # return path unsets them.
+    unset DEV_AUTH_METHOD_OVERRIDE DEV_PI_OVERRIDE
     for _dev_a in "$@"; do
         case "$_dev_a" in
             --auth-method=*) DEV_AUTH_METHOD_OVERRIDE="${_dev_a#--auth-method=}" ;;
+            --pi) DEV_PI_OVERRIDE=on ;;
+            --pi=*) DEV_PI_OVERRIDE="${_dev_a#--pi=}" ;;
             *) _dev_rest+=("$_dev_a") ;;
         esac
     done
-    if [[ "$_dev_cmd" == --auth-method=* ]]; then
-        DEV_AUTH_METHOD_OVERRIDE="${_dev_cmd#--auth-method=}"
-        _dev_cmd="${_dev_rest[0]:-help}"
-        _dev_rest=("${_dev_rest[@]:1}")
-    fi
+    _dev_cmd="${_dev_rest[0]:-help}"
+    _dev_rest=("${_dev_rest[@]:1}")
     if [[ -n "${DEV_AUTH_METHOD_OVERRIDE:-}" ]]; then
         case "$DEV_AUTH_METHOD_OVERRIDE" in
             vertex|api-key) export DEV_AUTH_METHOD_OVERRIDE ;;
             *)
                 echo "dev: unknown --auth-method '${DEV_AUTH_METHOD_OVERRIDE}' (use: vertex, api-key)" >&2
-                unset DEV_AUTH_METHOD_OVERRIDE
+                unset DEV_AUTH_METHOD_OVERRIDE DEV_PI_OVERRIDE
+                return 1
+                ;;
+        esac
+    fi
+    if [[ -n "${DEV_PI_OVERRIDE:-}" ]]; then
+        case "$DEV_PI_OVERRIDE" in
+            on|off) export DEV_PI_OVERRIDE ;;
+            *)
+                echo "dev: unknown --pi value '${DEV_PI_OVERRIDE}' (use: --pi, --pi=on, --pi=off)" >&2
+                unset DEV_AUTH_METHOD_OVERRIDE DEV_PI_OVERRIDE
                 return 1
                 ;;
         esac
@@ -206,7 +220,17 @@ _dev_main() {
             echo "         To switch: dev recreate --auth-method=${DEV_AUTH_METHOD_OVERRIDE} ${DEV_LAST_CONTAINER}" >&2
         fi
     fi
-    unset DEV_AUTH_METHOD_OVERRIDE
+    # Same for --pi.
+    if [[ -n "${DEV_PI_OVERRIDE:-}" && -n "${DEV_LAST_CONTAINER:-}" ]] \
+        && podman container exists "$DEV_LAST_CONTAINER" 2>/dev/null; then
+        _dev_pi_actual=$(podman inspect --format '{{index .Config.Labels "dev-pi"}}' "$DEV_LAST_CONTAINER" 2>/dev/null) || true
+        [[ "$_dev_pi_actual" == "on" ]] || _dev_pi_actual="off"
+        if [[ "$_dev_pi_actual" != "$DEV_PI_OVERRIDE" ]]; then
+            echo "WARNING: '${DEV_LAST_CONTAINER}' uses --pi=${_dev_pi_actual} (set when it was created)." >&2
+            echo "         To switch: dev recreate --pi=${DEV_PI_OVERRIDE} ${DEV_LAST_CONTAINER}" >&2
+        fi
+    fi
+    unset DEV_AUTH_METHOD_OVERRIDE DEV_PI_OVERRIDE
     return "$_dev_rc"
 }
 

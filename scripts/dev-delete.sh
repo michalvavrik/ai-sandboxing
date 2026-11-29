@@ -72,8 +72,11 @@ if [[ "$_devdel_sync" == true && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" && -n "$_
     fi
 fi
 
-# Delete the container's branches on the automation fork (study containers have none)
-if [[ -n "$_devdel_template_key" && "$_devdel_study" != true ]]; then
+# Delete the container's branches on the automation fork (study containers
+# have none) and on the host. Skipped during dev recreate
+# (DEV_SKIP_BRANCH_CLEANUP=1): the new container has the same name and goes on
+# with them, the auto-backup chain included.
+if [[ -n "$_devdel_template_key" && "$_devdel_study" != true && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" ]]; then
     _devdel_repo="${_devdel_template_key#*/}"
     _devdel_remote=$(_dev_automation_remote_url "$_devdel_repo")
     _devdel_refs=$(GIT_SSH_COMMAND="$(_dev_git_ssh)" \
@@ -87,8 +90,7 @@ if [[ -n "$_devdel_template_key" && "$_devdel_study" != true ]]; then
     fi
 
     # Clean up local dev-auto/* branches; keep in-review/* if it exists.
-    # Skipped during dev recreate (DEV_SKIP_BRANCH_CLEANUP=1)
-    if [[ -n "$_devdel_src_dir" && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" ]]; then
+    if [[ -n "$_devdel_src_dir" ]]; then
         _devdel_feature=$(_dev_container_name_to_feature "$_devdel_name" "$_devdel_repo")
         _devdel_has_ir=false
         git -C "$_devdel_src_dir" rev-parse --verify "in-review/${_devdel_feature}" &>/dev/null && _devdel_has_ir=true

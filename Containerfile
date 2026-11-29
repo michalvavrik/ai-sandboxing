@@ -3,7 +3,7 @@ FROM registry.fedoraproject.org/fedora:44
 # ── System packages ──────────────────────────────────────────────────────────
 RUN dnf install -y --setopt=retries=5 \
         git git-lfs curl wget jq yq zip unzip findutils procps-ng hostname \
-        diffutils less iproute iptables openssh-server \
+        diffutils less iproute iptables openssh-server ripgrep fd-find \
         podman fuse-overlayfs e2fsprogs maven nodejs npm gh \
         gcc gcc-c++ make java-devel podman-compose golang \
     && dnf clean all
@@ -69,6 +69,29 @@ RUN gcc -shared -fPIC -O2 -o /usr/local/lib/bob-env-filter.so /tmp/build/bob-env
 # ── Bob Shell settings for dev ────────────────────────────────────────────────
 COPY --chown=dev:dev configs/bob-settings.json /home/dev/.bob/settings.json
 COPY --chown=dev:dev configs/bob-trusted-folders.json /home/dev/.bob/trustedFolders.json
+
+# ── pi coding agent (https://pi.dev) ─────────────────────────────────────────
+# The dependency tree pi's own installer uses: the release's lock file from
+# pi.dev, every package from registry.npmjs.org (third-party ones pinned by
+# hash, pi's own by version), no npm lifecycle scripts. Root-owned, so the
+# agent cannot change it; updated with the image. No credential here: the API
+# key stays on the host (see entrypoint.sh and dev-proxy.py). pi's file search
+# uses the ripgrep and fd-find packages above: without them on PATH, pi
+# downloads the latest rg and fd from GitHub at start, with no checksum.
+RUN mkdir -p /opt/pi && cd /opt/pi \
+    && PI_VERSION=$(curl -fsSL https://pi.dev/api/installer/releases/latest | jq -r .version) \
+    && echo "$PI_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' \
+    && curl -fsSL "https://pi.dev/api/installer/releases/${PI_VERSION}/package.json" -o package.json \
+    && curl -fsSL "https://pi.dev/api/installer/releases/${PI_VERSION}/package-lock.json" -o package-lock.json \
+    && jq -e --arg v "$PI_VERSION" '.packages[""].dependencies["@earendil-works/pi-coding-agent"] == $v' package-lock.json >/dev/null \
+    && jq -e '[.packages[] | .resolved // empty | select(startswith("https://registry.npmjs.org/") | not)] == []' package-lock.json >/dev/null \
+    && npm ci --ignore-scripts --omit=dev --include=optional --no-fund --no-audit --cache /tmp/pi-npm-cache \
+    && rm -rf /tmp/pi-npm-cache \
+    && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi \
+    && pi --version
+# The regular (scrolling) terminal UI keeps the terminal's native scrollback,
+# like CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN does for Claude Code.
+COPY --chown=dev:dev configs/pi-settings.json /home/dev/.pi/agent/settings.json
 
 # ── SDKMAN + JDK 21 Temurin (installed as dev) ──────────────────────────────
 USER dev

@@ -34,6 +34,9 @@ readonly DEV_PROXY_BASE_PORT=9222
 # firewall does not cover.
 readonly DEV_PROXY_PORT_COUNT="${DEV_PROXY_PORTS:-9}"
 readonly DEV_CLAUDE_TOKEN_FILE="${DEV_KEYS_DIR}/claude-oauth-token"
+# Anthropic API key (Claude Console) for pi. Stays on the host: dev-proxy.py
+# adds it to the requests of containers created with --pi.
+readonly DEV_PI_API_KEY_FILE="${DEV_KEYS_DIR}/claude-api-key"
 # SSH to a container without its `Host <name>` entry (the same parameters
 # _dev_update_ssh_config writes there): the entry only exists once a dev command
 # has used the container since boot, and `dev list` reads every running
@@ -417,6 +420,9 @@ _dev_assign_proxy_port() {
     local _dev_container="$1"
     local _dev_auth="${2:-vertex}"
     local _dev_repo="${3:-}"
+    # true: the port also serves pi's API key route (container created with --pi)
+    local _dev_pi="false"
+    [[ "${4:-off}" == "on" ]] && _dev_pi="true"
     local _dev_mapfile
     _dev_mapfile="$(_dev_proxy_mapping_file)"
     local _dev_mapping="{}"
@@ -430,7 +436,7 @@ _dev_assign_proxy_port() {
         'first(to_entries[] | select(.value.container == $c) | .key) // empty' 2>/dev/null) || true
     if [[ -n "$_dev_existing_port" ]]; then
         echo "$_dev_mapping" | jq --arg p "$_dev_existing_port" --arg a "$_dev_auth" --arg r "$_dev_repo" \
-            '.[$p].auth = $a | .[$p].repo = $r' > "$_dev_mapfile"
+            --argjson pi "$_dev_pi" '.[$p].auth = $a | .[$p].repo = $r | .[$p].pi = $pi' > "$_dev_mapfile"
         _dev_proxy_reload
         echo "$_dev_existing_port"
         return 0
@@ -449,7 +455,8 @@ _dev_assign_proxy_port() {
                 --arg b "dev-auto/${_dev_container}" \
                 --arg a "$_dev_auth" \
                 --arg r "$_dev_repo" \
-                '. + {($p): {container: $c, branch: $b, auth: $a, repo: $r}}' > "$_dev_mapfile"
+                --argjson pi "$_dev_pi" \
+                '. + {($p): {container: $c, branch: $b, auth: $a, repo: $r, pi: $pi}}' > "$_dev_mapfile"
             _dev_proxy_reload
             echo "$_dev_port"
             return 0
@@ -552,7 +559,7 @@ _dev_reconcile_port_mapping() {
     _dev_mapfile="$(_dev_proxy_mapping_file)"
 
     local _dev_mapping="{}"
-    local _dev_cname _dev_port _dev_auth
+    local _dev_cname _dev_port _dev_auth _dev_pi
     while read -r _dev_cname; do
         [[ -z "$_dev_cname" ]] && continue
         _dev_port=$(podman inspect --format '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$_dev_cname" 2>/dev/null \
@@ -560,6 +567,8 @@ _dev_reconcile_port_mapping() {
         [[ -z "$_dev_port" ]] && continue
         _dev_auth=$(podman inspect --format '{{index .Config.Labels "dev-auth-method"}}' "$_dev_cname" 2>/dev/null) || _dev_auth=""
         [[ "$_dev_auth" == "api-key" ]] || _dev_auth="vertex"
+        _dev_pi="false"
+        [[ "$(_dev_container_label "$_dev_cname" "dev-pi")" == "on" ]] && _dev_pi="true"
         local _dev_tkey _dev_repo
         _dev_tkey=$(_dev_container_template_key "$_dev_cname")
         _dev_repo=""
@@ -571,7 +580,8 @@ _dev_reconcile_port_mapping() {
             --arg b "dev-auto/${_dev_cname}" \
             --arg a "$_dev_auth" \
             --arg r "$_dev_repo" \
-            '. + {($p): {container: $c, branch: $b, auth: $a, repo: $r}}')
+            --argjson pi "$_dev_pi" \
+            '. + {($p): {container: $c, branch: $b, auth: $a, repo: $r, pi: $pi}}')
     done < <(podman ps -a --filter="label=${DEV_LABEL}" --format '{{.Names}}' 2>/dev/null)
 
     if [[ "$_dev_mapping" == "{}" && ! -f "$_dev_mapfile" ]]; then
@@ -587,14 +597,17 @@ _dev_reconcile_port_mapping() {
 }
 
 # Launch dev-proxy.py confined with bubblewrap. The proxy holds real credentials
-# (the automation SSH key, Claude/Vertex tokens) and parses untrusted guest
-# traffic, so it runs in a filesystem/namespace jail that exposes only what it
-# needs — its own script, the two keys it actually uses (not the rest of keys/),
-# the gcloud ADC and ~/.claude.json, the runtime dir, and (read-only) GitHub's
-# host keys from ~/.ssh/known_hosts — so a compromise can't read the rest of
-# $HOME or the other keys. It still runs as the same user (file perms unchanged)
-# and must outlive the dev command, so no pid/user/net unshare and no
-# --die-with-parent. Refuses to run unconfined if bwrap is missing.
+# (the automation SSH key, Claude/Vertex tokens, pi's API key) and parses
+# untrusted guest traffic, so it runs in a filesystem/namespace jail that exposes
+# only what it needs — its own script, the three keys it actually uses (not the
+# rest of keys/), the gcloud ADC and ~/.claude.json, the runtime dir, and
+# (read-only) GitHub's host keys from ~/.ssh/known_hosts — so a compromise can't
+# read the rest of $HOME or the other keys. A key file is bound when the proxy
+# starts: one created later, or replaced by a new file (mv), is seen only after
+# a proxy restart; rewriting it in place is seen at once. It still runs as the
+# same user (file perms unchanged) and must outlive the dev command, so no
+# pid/user/net unshare and no --die-with-parent. Refuses to run unconfined if
+# bwrap is missing.
 _dev_run_proxy() {
     local _dev_py=(python3 "${DEV_SCRIPTS_DIR}/dev-proxy.py")
     if ! command -v bwrap >/dev/null 2>&1; then
@@ -615,6 +628,7 @@ _dev_run_proxy() {
         --ro-bind "$DEV_SCRIPTS_DIR" "$DEV_SCRIPTS_DIR" \
         --ro-bind-try "${DEV_KEYS_DIR}/id_ed25519_dev_automation" "${DEV_KEYS_DIR}/id_ed25519_dev_automation" \
         --ro-bind-try "${DEV_KEYS_DIR}/claude-oauth-token" "${DEV_KEYS_DIR}/claude-oauth-token" \
+        --ro-bind-try "$DEV_PI_API_KEY_FILE" "$DEV_PI_API_KEY_FILE" \
         --ro-bind-try "${HOME}/.claude.json" "${HOME}/.claude.json" \
         --ro-bind-try "${HOME}/.config/gcloud" "${HOME}/.config/gcloud" \
         --bind "$_dev_rt" "$_dev_rt" \
@@ -622,6 +636,21 @@ _dev_run_proxy() {
         --unshare-ipc --unshare-uts --unshare-cgroup-try \
         --setenv HOME "$HOME" \
         "${_dev_py[@]}"
+}
+
+# A running proxy keeps the dev-proxy.py it started with (git pull does not
+# restart it), and sees only the key files that existed when it started (see
+# _dev_run_proxy). Warn while any of them is newer than the proxy, whose pid
+# file is written at its start. A key rewritten in place warns too; the
+# restart is harmless then.
+_dev_warn_stale_proxy() {
+    local _dev_pf="$1" _dev_f _dev_changed=()
+    for _dev_f in "${DEV_SCRIPTS_DIR}/dev-proxy.py" "$DEV_CLAUDE_TOKEN_FILE" "$DEV_PI_API_KEY_FILE"; do
+        [[ "$_dev_f" -nt "$_dev_pf" ]] && _dev_changed+=("${_dev_f##*/}")
+    done
+    (( ${#_dev_changed[@]} )) || return 0
+    echo "WARNING: ${_dev_changed[*]} changed after the dev proxy started, which may still use the old version." >&2
+    echo "         Restart it: kill \"\$(cat ${_dev_pf})\"   (the next dev command starts it again)" >&2
 }
 
 _dev_ensure_proxy() {
@@ -632,6 +661,7 @@ _dev_ensure_proxy() {
     _dev_reconcile_port_mapping
 
     if [[ -f "$_dev_pf" ]] && kill -0 "$(cat "$_dev_pf")" 2>/dev/null; then
+        _dev_warn_stale_proxy "$_dev_pf"
         return 0
     fi
 
@@ -799,6 +829,26 @@ _dev_ensure_claude_token() {
     chmod 600 "$DEV_CLAUDE_TOKEN_FILE"
 }
 
+# Check the pi setting (on, off) of a container about to be created: on needs
+# the API key file, which only the proxy reads.
+_dev_check_pi() {
+    case "$1" in
+        on)
+            if [[ ! -s "$DEV_PI_API_KEY_FILE" ]]; then
+                echo "Error: pi needs an Anthropic API key in ${DEV_PI_API_KEY_FILE} (Claude Console, mode 600)." >&2
+                echo "       Save it there, or create the container with --pi=off." >&2
+                return 1
+            fi
+            chmod 600 "$DEV_PI_API_KEY_FILE"
+            ;;
+        off) ;;
+        *)
+            echo "Error: unknown pi setting '$1' (use: --pi, --pi=on, --pi=off; DEV_PI=on|off)" >&2
+            return 1
+            ;;
+    esac
+}
+
 _dev_create_container() {
     local _dev_name="$1"
     local _dev_template_key="${2:-}"
@@ -878,6 +928,13 @@ _dev_create_container() {
     if [[ "$_dev_study" != true && -n "$_dev_template_key" ]]; then
         _dev_forget_shown "$(_dev_resolve_src_dir "$_dev_template_key" 2>/dev/null || true)" "$_dev_name"
     fi
+
+    # pi, opt-in per container: only a container created with it can spend the
+    # API key's credit through the proxy. --pi on the command line wins over
+    # DEV_PI from config.local. Checked before the proxy starts, which sees
+    # only the key files that exist at its start.
+    local _dev_pi="${DEV_PI_OVERRIDE:-${DEV_PI:-off}}"
+    _dev_check_pi "$_dev_pi" || return 1
 
     _dev_ensure_proxy
 
@@ -976,7 +1033,8 @@ _dev_create_container() {
         _dev_fork_repo="${DEV_AUTOMATION_USER}/${_dev_template_key#*/}"
     fi
     local _dev_port
-    _dev_port=$(_dev_assign_proxy_port "$_dev_name" "$_dev_auth_method" "$_dev_fork_repo") || return 1
+    _dev_port=$(_dev_assign_proxy_port "$_dev_name" "$_dev_auth_method" "$_dev_fork_repo" "$_dev_pi") || return 1
+    [[ "$_dev_pi" == "on" ]] && echo "pi: Anthropic API key via host proxy"
 
     if [[ "$_dev_auth_method" == "api-key" ]]; then
         _dev_auth_args=(
@@ -1020,6 +1078,7 @@ _dev_create_container() {
         --label="dev-template-key=${_dev_template_key}" \
         --label="dev-profiles=${_dev_profiles}" \
         --label="dev-auth-method=${_dev_auth_method}" \
+        --label="dev-pi=${_dev_pi}" \
         ${DEV_ORIGINAL_BRANCH:+--label="dev-original-branch=${DEV_ORIGINAL_BRANCH}"} \
         ${DEV_BACKPORT_PR:+--label="dev-backport-pr=${DEV_BACKPORT_PR}"} \
         ${DEV_BACKPORT_SOURCE_URL:+--label="dev-backport-source-url=${DEV_BACKPORT_SOURCE_URL}"} \
@@ -1027,6 +1086,7 @@ _dev_create_container() {
         ${DEV_BACKPORT_TARGET:+--label="dev-backport-target=${DEV_BACKPORT_TARGET}"} \
         ${DEV_BACKPORT_ISSUE:+--label="dev-backport-issue=${DEV_BACKPORT_ISSUE}"} \
         -e "PROXY_PORT=${_dev_port}" \
+        -e "DEV_PI=${_dev_pi}" \
         "${_dev_auth_args[@]}" \
         -e "CLAUDE_CODE_EFFORT_LEVEL=${CLAUDE_CODE_EFFORT_LEVEL:-max}" \
         -e "DEV_AUTOMATION_USER=${DEV_AUTOMATION_USER}" \
@@ -1133,6 +1193,60 @@ _dev_study_save_workspace() {
         return 1
     fi
     echo "$_dev_file"
+}
+
+# What `dev recreate` carries over to the new container besides the workspace:
+# the agents' sessions and everything else they keep, relative to /. Left out
+# are what the image or the entrypoint provides (settings, instructions: the
+# new container's own stay), credentials (none may leave the VM; agy's is
+# revoked by dev delete anyway) and caches and per-process state, which the
+# agents rebuild. A file the image or entrypoint starts to provide under these
+# directories belongs in the excludes too. Paths that do not exist are skipped.
+readonly -a DEV_AGENT_STATE_PATHS=(
+    home/dev/.claude home/dev/.pi/agent home/dev/.gemini home/dev/.bob
+    home/dev/.config/dev-sandbox workspace/.reviews tmp/workspace
+)
+readonly -a DEV_AGENT_STATE_EXCLUDES=(
+    home/dev/.claude/settings.json home/dev/.claude/CLAUDE.md
+    home/dev/.claude/cache home/dev/.claude/backups home/dev/.claude/debug
+    home/dev/.claude/shell-snapshots home/dev/.claude/sessions home/dev/.claude/statsig home/dev/.claude/ide
+    home/dev/.pi/agent/settings.json home/dev/.pi/agent/models.json home/dev/.pi/agent/AGENTS.md
+    home/dev/.pi/agent/auth.json home/dev/.pi/agent/install home/dev/.pi/agent/bin
+    home/dev/.pi/agent/models-store.json
+    home/dev/.gemini/GEMINI.md home/dev/.gemini/antigravity-cli/settings.json 'home/dev/.gemini/*oauth*'
+    home/dev/.bob/settings.json home/dev/.bob/trustedFolders.json home/dev/.bob/AGENTS.md
+    home/dev/.bob/.env home/dev/.bob/settings/auth-secrets.json home/dev/.bob/tmp
+)
+
+# Save the agents' state of running container <name> (DEV_AGENT_STATE_PATHS)
+# to a new tarball in DEV_STUDY_SAVE_DIR (mode 600, pruned by dev sync after
+# DEV_BACKUP_MAX_AGE_DAYS) and echo its path. The host only stores the stream:
+# it never unpacks what comes from the VM, and takes at most what the
+# container's bounded disk can hold. Fails when anything goes wrong, so that
+# dev recreate deletes nothing it could not save.
+_dev_save_agent_state() {
+    local _dev_name="$1" _dev_file _dev_max _dev_p _dev_list="" _dev_excl=""
+    _dev_max=$(stat -c %s "${DEV_DISK_DIR}/${_dev_name}.img") || return 1
+    for _dev_p in "${DEV_AGENT_STATE_PATHS[@]}"; do _dev_list+=" ${_dev_p}"; done
+    for _dev_p in "${DEV_AGENT_STATE_EXCLUDES[@]}"; do _dev_excl+=" --exclude='${_dev_p}'"; done
+    mkdir -p "$DEV_STUDY_SAVE_DIR"
+    _dev_file=$(mktemp --suffix=.tar.gz "${DEV_STUDY_SAVE_DIR}/${_dev_name}-agents-$(date +%s)-XXXX") || return 1
+    # tar exits 1 when a file changed while it was read (an agent still
+    # writing): the archive is complete, with that file as it was then.
+    if ! _dev_ssh_cmd "$_dev_name" \
+        "cd / && for p in${_dev_list}; do [ -e \"\$p\" ] && printf '%s\n' \"\$p\"; done | tar --one-file-system${_dev_excl} -czf - -T -; [ \$? -le 1 ]" \
+        < /dev/null | head -c "$_dev_max" > "$_dev_file" \
+        || (( $(stat -c %s "$_dev_file") >= _dev_max )); then
+        rm -f "$_dev_file"
+        return 1
+    fi
+    echo "$_dev_file"
+}
+
+# Unpack tarball <file> of _dev_save_agent_state in running container <name>,
+# as dev, inside the VM.
+_dev_restore_agent_state() {
+    _dev_ssh_cmd "$1" "tar -C / -xzf -" < "$2"
 }
 
 # Replace <dest> with the files the agents made in running study container

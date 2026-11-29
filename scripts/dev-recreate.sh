@@ -26,6 +26,14 @@ if [[ -z "${DEV_AUTH_METHOD_OVERRIDE:-}" ]]; then
     [[ -z "$_devrc_auth" || "$_devrc_auth" == "<no value>" ]] && _devrc_auth="vertex"
     export DEV_AUTH_METHOD_OVERRIDE="$_devrc_auth"
 fi
+# Same for pi (containers created before --pi existed have no label: off).
+# Checked now: the old container is deleted before the new one is created.
+if [[ -z "${DEV_PI_OVERRIDE:-}" ]]; then
+    _devrc_pi=$(_dev_container_label "$_devrc_name" "dev-pi")
+    [[ "$_devrc_pi" == "on" ]] || _devrc_pi="off"
+    export DEV_PI_OVERRIDE="$_devrc_pi"
+fi
+_dev_check_pi "$DEV_PI_OVERRIDE" || exit 1
 export DEV_PR_NUMBER=$(_devrc_env DEV_PR_NUMBER)
 export DEV_ISSUE_NUMBER=$(_devrc_env DEV_ISSUE_NUMBER)
 export DEV_FORK_ORG=$(_devrc_env DEV_FORK_ORG)
@@ -34,13 +42,9 @@ export DEV_BRANCH_NAME=$(_devrc_env DEV_BRANCH_NAME)
 echo "Recreating container '${_devrc_name}' (template: ${_devrc_template_key})"
 _dev_lock_shared
 
-# Ensure running for SSH access
-if ! _dev_container_running "$_devrc_name"; then
-    _dev_ensure_proxy
-    podman start "$_devrc_name" >/dev/null
-    sleep 3
-fi
-_dev_update_ssh_config "$_devrc_name"
+# Running and reachable over SSH: everything below is read through it. A
+# booting microVM needs far more than a few seconds before sshd is up.
+_dev_ensure_running "$_devrc_name"
 
 readonly _devrc_branch="dev-auto/${_devrc_name}/main"
 _devrc_study=false
@@ -54,28 +58,39 @@ if [[ "$_devrc_study" == true ]]; then
     _devrc_saved=$(_dev_study_save_workspace "$_devrc_name")
     echo "Saved workspace to ${_devrc_saved}."
 else
+    # The sync pushes what is checked out to the branch: on another branch, or
+    # a detached HEAD, the branch's own unpushed commits would be lost.
+    _devrc_head=$(_dev_ssh_cmd "$_devrc_name" "git -C /workspace symbolic-ref -q --short HEAD" </dev/null) || _devrc_head=""
+    if [[ "$_devrc_head" != "$_devrc_branch" ]]; then
+        echo "Error: /workspace of '${_devrc_name}' is on ${_devrc_head:-a detached HEAD}, not ${_devrc_branch} — nothing deleted." >&2
+        echo "       Commit the work there, check out ${_devrc_branch} and run dev recreate again." >&2
+        exit 1
+    fi
     # Push workspace via git (same as dev see squash logic)
     echo "Pushing workspace to ${_devrc_branch}..."
     _dev_sync_workspace "$_devrc_name" "$_devrc_branch"
 fi
 
-# Save Claude session and review history (small — scp is fine)
-readonly _devrc_staging="/tmp/dev-recreate-${_devrc_name}"
-rm -rf "$_devrc_staging"
-mkdir -p "$_devrc_staging"
-if _dev_ssh_cmd "$_devrc_name" "test -d /home/dev/.claude/projects" 2>/dev/null; then
-    echo "Saving Claude session..."
-    DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cpout.sh" --to "$_devrc_staging" /home/dev/.claude/projects
+# Branches the agent made for experiments (dev-auto/<name>/<x>) may exist only
+# in the container: push them, so that the new one can fetch them. main was
+# just synced; the backup chain is pushed by the auto-backup itself.
+if [[ "$_devrc_study" != true ]]; then
+    echo "Pushing the container's other branches..."
+    if ! _dev_ssh_cmd "$_devrc_name" "cd /workspace && git for-each-ref --format='+%(refname):%(refname)' 'refs/heads/dev-auto/${_devrc_name}/' | grep -v -e ':refs/heads/dev-auto/${_devrc_name}/main\$' -e ':refs/heads/dev-auto/${_devrc_name}/backup' | xargs -r git push -q origin" </dev/null; then
+        echo "Error: could not push the dev-auto/${_devrc_name}/* branches of '${_devrc_name}' — nothing deleted" >&2
+        exit 1
+    fi
 fi
-if _dev_ssh_cmd "$_devrc_name" "test -d /home/dev/.gemini" 2>/dev/null; then
-    echo "Saving agy sessions..."
-    DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cpout.sh" --to "$_devrc_staging" /home/dev/.gemini
+
+# The agents' sessions and state (see DEV_AGENT_STATE_PATHS), in a tarball
+# that stays on the host for DEV_BACKUP_MAX_AGE_DAYS days.
+echo "Saving the agents' sessions..."
+if ! _devrc_agents=$(_dev_save_agent_state "$_devrc_name"); then
+    echo "Error: could not save the agents' state of '${_devrc_name}' — nothing deleted" >&2
+    exit 1
 fi
-# (a study workspace's .reviews is in its tarball)
-if [[ "$_devrc_study" != true ]] && _dev_ssh_cmd "$_devrc_name" "test -d /workspace/.reviews" 2>/dev/null; then
-    echo "Saving review history..."
-    DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cpout.sh" --to "$_devrc_staging" /workspace/.reviews
-fi
+readonly _devrc_agents
+echo "Saved them to ${_devrc_agents} (kept ${DEV_BACKUP_MAX_AGE_DAYS} days)."
 
 if [[ "$_devrc_study" != true ]]; then
     # The upstream commit the branch is based on (reviews diff against it) is
@@ -91,27 +106,19 @@ if [[ "$_devrc_study" != true ]]; then
     if [[ -n "$_devrc_src" ]]; then
         _devrc_shown=$(git -C "$_devrc_src" rev-parse -q --verify "refs/dev-shown/${_devrc_name}") || _devrc_shown=""
     fi
-
-    # Move branch out of dev-auto/name/* before delete cleans it up
-    readonly _devrc_repo="${_devrc_template_key#*/}"
-    readonly _devrc_remote="git@github.com:${DEV_AUTOMATION_USER}/${_devrc_repo}.git"
-    readonly _devrc_git_ssh="$(_dev_git_ssh)"
-    readonly _devrc_tmp_branch="dev-recreate/${_devrc_name}"
-    GIT_SSH_COMMAND="$_devrc_git_ssh" \
-        git push "$_devrc_remote" "refs/heads/${_devrc_branch}:refs/heads/${_devrc_tmp_branch}" 2>/dev/null
 fi
 
-# Delete old container (cleans up dev-auto/name/* branches, revokes OAuth, removes disks)
-# Skip lifecycle branch cleanup — we're preserving the workspace
+# Delete the old container: its disks, and agy's OAuth token is revoked. With
+# DEV_SKIP_BRANCH_CLEANUP its branches stay, on the automation fork (main, the
+# auto-backup chain the new container continues, the dev see / dev show
+# backups, experiments) and on the host: the new container has the same name.
 DEV_SKIP_BRANCH_CLEANUP=1 "${DEV_SCRIPTS_DIR}/dev-delete.sh" "$_devrc_name"
 
-if [[ "$_devrc_study" != true ]]; then
-    # Restore branch and clean up temp
-    GIT_SSH_COMMAND="$_devrc_git_ssh" \
-        git push "$_devrc_remote" "refs/heads/${_devrc_tmp_branch}:refs/heads/${_devrc_branch}" 2>/dev/null
-    GIT_SSH_COMMAND="$_devrc_git_ssh" \
-        git push "$_devrc_remote" --delete "refs/heads/${_devrc_tmp_branch}" 2>/dev/null || true
+# From here on a failure leaves no container: say where everything is.
+_devrc_done=false
+trap '[[ "$_devrc_done" == true ]] || echo "Error: dev recreate stopped after deleting the old container. Its workspace is in ${_devrc_saved:-dev-auto/${_devrc_name}/main on the automation fork}, the agents'"'"' state in ${_devrc_agents}." >&2' EXIT
 
+if [[ "$_devrc_study" != true ]]; then
     # The fresh container checks the branch out
     export DEV_FORK_ORG="$DEV_AUTOMATION_USER"
     export DEV_BRANCH_NAME="$_devrc_branch"
@@ -119,43 +126,31 @@ fi
 
 # Create fresh container with same metadata and enter
 _dev_create_container "$_devrc_name" "$_devrc_template_key"
+_devrc_done=true
 if [[ -n "${_devrc_shown:-}" ]]; then
     _dev_record_shown "$_devrc_src" "$_devrc_name" "$_devrc_shown"
 fi
 
-# Restore saved data if any
-if [[ -d "$_devrc_staging/projects" || -d "$_devrc_staging/.reviews" || -d "$_devrc_staging/.gemini" || -n "$_devrc_saved" ]]; then
-    podman start "$_devrc_name" >/dev/null
-    _dev_update_ssh_config "$_devrc_name"
-    echo "Waiting for SSH..."
-    _devrc_wait=0
-    while ! ssh -q -o ConnectTimeout=1 -o BatchMode=yes "$_devrc_name" true &>/dev/null && (( _devrc_wait < 60 )); do
-        sleep 2; _devrc_wait=$((_devrc_wait + 2))
-    done
-    if [[ -d "$_devrc_staging/projects" ]]; then
-        echo "Restoring Claude session..."
-        DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cp.sh" --to /home/dev/.claude "$_devrc_staging/projects"
-    fi
-    if [[ -d "$_devrc_staging/.gemini" ]]; then
-        echo "Restoring agy sessions..."
-        DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cp.sh" --to /home/dev "$_devrc_staging/.gemini"
-    fi
-    if [[ -d "$_devrc_staging/.reviews" ]]; then
-        echo "Restoring review history..."
-        DEV_LAST_CONTAINER="$_devrc_name" "${DEV_SCRIPTS_DIR}/dev-cp.sh" --to /workspace "$_devrc_staging/.reviews"
-        _dev_ssh_cmd "$_devrc_name" "grep -qxF '.reviews' /workspace/.git/info/exclude 2>/dev/null || echo '.reviews' >> /workspace/.git/info/exclude"
-    fi
-    if [[ -n "$_devrc_saved" ]]; then
-        echo "Restoring workspace..."
-        _dev_ssh_cmd "$_devrc_name" "tar -C /workspace -xzf -" < "$_devrc_saved"
-    fi
-    rm -rf "$_devrc_staging"
-    echo "Entering container '${_devrc_name}'..."
-    _dev_lock_release
-    _dev_ssh_cmd "$_devrc_name"
-else
-    rm -rf "$_devrc_staging"
-    echo "Entering container '${_devrc_name}'..."
-    _dev_lock_release
-    exec podman start -ai "$_devrc_name"
+# Restore the agents' state (and a study workspace), then enter over SSH
+podman start "$_devrc_name" >/dev/null
+_dev_update_ssh_config "$_devrc_name"
+echo "Waiting for SSH..."
+if ! _dev_wait_ssh "$_devrc_name"; then
+    echo "Error: '${_devrc_name}' did not become reachable over SSH; nothing was restored." >&2
+    echo "       The agents' state is in ${_devrc_agents}${_devrc_saved:+, the workspace in ${_devrc_saved}}." >&2
+    exit 1
 fi
+echo "Restoring the agents' sessions..."
+if ! _dev_restore_agent_state "$_devrc_name" "$_devrc_agents"; then
+    echo "WARNING: restoring the agents' state failed; it stays in ${_devrc_agents}" >&2
+fi
+if [[ "$_devrc_study" != true ]]; then
+    _dev_ssh_cmd "$_devrc_name" "[ ! -d /workspace/.reviews ] || grep -qxF '.reviews' /workspace/.git/info/exclude 2>/dev/null || echo '.reviews' >> /workspace/.git/info/exclude" </dev/null || true
+fi
+if [[ -n "$_devrc_saved" ]]; then
+    echo "Restoring workspace..."
+    _dev_ssh_cmd "$_devrc_name" "tar -C /workspace -xzf -" < "$_devrc_saved"
+fi
+echo "Entering container '${_devrc_name}'..."
+_dev_lock_release
+_dev_ssh_cmd "$_devrc_name"

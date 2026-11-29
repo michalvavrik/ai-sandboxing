@@ -13,8 +13,9 @@ Ephemeral, microVM-isolated dev containers for AI-assisted development. Each con
 ## Security model
 
 - **krun microVM** — hardware-isolated guest kernel
-- **Non-root agent** — Claude Code, Bob Shell, and Antigravity CLI run as unprivileged `dev` user, cannot modify iptables or escalate
-- **Host-side proxy** — the Claude subscription token and Google Vertex AI credentials stay on the host; git push is bridged from container HTTP to GitHub SSH using the host's SSH key
+- **Non-root agent** — Claude Code, Bob Shell, Antigravity CLI and pi run as unprivileged `dev` user, cannot modify iptables or escalate
+- **Host-side proxy** — the Claude subscription token, the Anthropic API key for pi and Google Vertex AI credentials stay on the host; git push is bridged from container HTTP to GitHub SSH using the host's SSH key
+- **pi is opt-in per container** — the API key is billed per token, so only a container created with `--pi` can use it through the proxy, and only for the Messages, token-counting and Models endpoints. See [pi with an Anthropic API key](#pi-with-an-anthropic-api-key)
 - **Credential-free image** — only a read-only GitHub token, a container-only SSH key, and a Bob Shell API key are injected at runtime
 - **No write credentials in container** — git push goes through the host proxy which adds auth; container has zero GitHub write access
 - **Antigravity CLI OAuth tokens are exposed to the agent** — stored in plaintext on the container filesystem, readable by model-invoked tool calls. `dev delete` revokes the token automatically via Google's revocation endpoint. A setuid `agy-mark` binary writes a root-owned flag (`/mnt/bounded/agy-used`) on first launch — the agent cannot delete it, so `dev delete` reliably detects usage even if the agent deleted the token file (warns with manual revocation URL). The token is read from the bounded disk image via `debugfs` on the host — no VM restart needed
@@ -26,7 +27,7 @@ Ephemeral, microVM-isolated dev containers for AI-assisted development. Each con
 - **Host-side FD limit** — `dev install` raises the host user's nofile limit to 4M and each container sets `--ulimit nofile=4194304` on the krun host process, because virtiofsd holds a host FD per cached guest inode. This affects all processes of the host user, not just containers. At worst case (~1-2 GB host kernel memory per container), running many containers simultaneously could pressure the host's system-wide file table. A dedicated system user for running containers would isolate this (planned for future)
 - **Guest firewall (fail-closed)** — nftables rules restrict outbound traffic to DNS, the auth proxy, and HTTPS (port 443); all other outbound is dropped, loopback is open for test servers. The firewall only works with passt (a real interface — under TSI egress bypasses netfilter), so the container **refuses to start** unless passt's default route is up and the ruleset applies atomically; it never runs the agent believing it is confined when it is not
 - **Proxy firewall** — the host proxy binds to `0.0.0.0` (required — `127.0.0.1` is unreachable from krun/passt microVMs). A firewalld rule blocks external access to the proxy port (configured by install script)
-- **Sandboxed proxy** — `dev-proxy.py` holds the real credentials and parses untrusted guest traffic, so it runs in a bubblewrap jail (tmpfs `$HOME`) that exposes only its script, the two keys it uses (not the rest of `keys/`), the gcloud ADC and `~/.claude.json`, the runtime dir, and the network — a compromise can't read the rest of `$HOME` or the other keys. Fail-closed: without `bwrap` the proxy refuses to start (it is installed by `dev install`)
+- **Sandboxed proxy** — `dev-proxy.py` holds the real credentials and parses untrusted guest traffic, so it runs in a bubblewrap jail (tmpfs `$HOME`) that exposes only its script, the three keys it uses (not the rest of `keys/`), the gcloud ADC and `~/.claude.json`, the runtime dir, and the network — a compromise can't read the rest of `$HOME` or the other keys. Fail-closed: without `bwrap` the proxy refuses to start (it is installed by `dev install`). The jail gets the key files that exist when the proxy starts. A key file created later, or replaced by a new file (`mv`), needs a proxy restart, and so does a new `dev-proxy.py`: `dev` commands warn while the running proxy is older than any of them
 - **MCP whitelist** — only explicitly whitelisted MCP servers are proxied into containers (see `MCP_WHITELIST` in `scripts/dev-proxy.py`)
 - **Selective key mounting** — only specific key files are mounted into containers (container SSH pubkey, read-only GitHub PAT); host-only keys like `id_ed25519_dev_automation` never enter containers. The Bob API key is injected via `podman secret` (never volume-mounted)
 
@@ -63,6 +64,7 @@ All machine-specific values live in `config.local` (gitignored). The install scr
 | `DEV_PROXY_PORTS`      | Number of proxy ports (default 9, = 8 container slots). Re-run `dev install` after changing it: it rewrites the firewall rule for the range, and a port the host firewall does not reject from the network is never assigned to a container |
 | `DEV_AUTH_METHOD`      | Claude Code auth for new containers: `api-key` (default, Claude subscription) or `vertex`. See [Claude auth and models](#claude-auth-and-models) |
 | `DEV_SUBSCRIPTION_MODEL` | Default Claude model in `api-key` containers (default `opus` = latest Opus) |
+| `DEV_PI`               | `on` lets new containers use pi with the Anthropic API key, as if created with `--pi` (default `off`). See [pi with an Anthropic API key](#pi-with-an-anthropic-api-key) |
 | `DEV_VERTEX_OPUS_MODEL`, `DEV_VERTEX_FABLE_MODEL` | What `opus` / `fable` mean in `vertex` containers (opus defaults to the model in `configs/claude-settings.json`; fable has no default, so Fable is skipped on Vertex unless set) |
 | `DEV_AGY_FLASH_MODEL`, `DEV_AGY_PRO_MODEL`, `DEV_AGY_CLAUDE_MODEL` | Pin the Antigravity model ids behind `flash` / `pro` / `opus` (default: the newest Gemini Flash or Hydrogen, Gemini Pro or Argon, and Claude Opus listed by `agy models`, at the highest effort listed) |
 | `DEV_LOOP_NORMAL`, `DEV_LOOP_BEST`, `DEV_LOOP_ALL` | Override the review loop profiles (comma-separated reviewer lists) |
@@ -99,8 +101,9 @@ The install script also configures a firewall rule to block external access to t
 
 ```bash
 dev new fix-auth           # create container, enter it (detects project from cwd)
+dev new fix-auth --pi      # same, and pi may use the Anthropic API key there (also dev . --pi, dev <url> --pi)
 dev enter fix-auth         # (re-)enter an existing container, starting it if stopped
-dev recreate fix-auth      # fresh container, preserves workspace and Claude session
+dev recreate fix-auth      # fresh container from the current image; keeps workspace, branches, agents' sessions
 dev delete fix-auth        # save workspace to dev-auto/<name>/main, then remove (--dont-sync to skip)
 dev see fix-auth           # fetch the container's workspace, check out dev-auto/<name>/main on the host
 dev see -r 2               # same, then uncommit the last 2 commits for review (-r alone: 1)
@@ -144,6 +147,7 @@ claude-resume              # resume the Claude session of the last `dev review` 
 claude-model fable         # make fable the default for `claude` and `dev review` (reset: claude-model reset)
 bob                        # start Bob Shell (API key injected securely)
 agy                        # start Antigravity CLI (Google Gemini models)
+pi                         # start pi (containers created with --pi; the host proxy adds the API key)
 ```
 
 The current container is remembered per terminal: whatever a `dev` command worked with — created by `dev new`/`dev .`/`dev <url>`, named explicitly, or resolved from the cwd — becomes the target of the following `dev enter`, `dev see`, `dev cp`, `dev review`, ... in that terminal. A failed command never clears it, and flags (`dev delete --dont-sync`) are never mistaken for names.
@@ -269,7 +273,7 @@ Superset of `dev pull`. Pulls images and sources, then prunes dead branches acro
 2. **`in-review/<x>`** — deleted when no open PR is associated (checked via `gh pr list`) and the branch had no commit for 20 days; a fresh branch with no PR yet is kept as active work
 3. **`backup/*/<timestamp>`** on your fork — deleted when timestamp is older than 20 days
 4. **`dev-auto/<x>/*`** on the automation fork — deleted when no container `<x>` exists; `dev-auto/<x>/backup-{see,show}/<timestamp>` of existing containers deleted after 20 days, anything below `dev-auto/<x>/backup/` (their old name, which blocks the auto-backup) at once
-5. **Study files** — saved workspaces (`dev delete`, `dev recreate`) and the files of yours `dev merge` replaced, in `~/.local/share/dev-sandbox-saved/`, deleted after 20 days; a review copy in `~/.cache/dev-sandbox-see/<x>/` (`dev see`) deleted when no container `<x>` exists or no `dev see` refreshed it for 20 days
+5. **Study files** — saved workspaces (`dev delete`, `dev recreate`), the agents' state saved by `dev recreate` and the files of yours `dev merge` replaced, in `~/.local/share/dev-sandbox-saved/`, deleted after 20 days; a review copy in `~/.cache/dev-sandbox-see/<x>/` (`dev see`) deleted when no container `<x>` exists or no `dev see` refreshed it for 20 days
 
 Before any host branch deletion, the branch is backed up to `backup/<feature>/<type>/<timestamp>` on the `DEV_GHCR_USER` remote (your GitHub fork).
 
@@ -284,7 +288,28 @@ dev delete fix-auth              # save workspace, then delete
 dev delete --dont-sync fix-auth  # delete without saving the workspace
 ```
 
-During `dev recreate`, both the workspace save and the lifecycle branch cleanup are skipped (workspace is preserved across the recreate cycle).
+`dev recreate` uses `dev delete` without its workspace save and without deleting any branch (see below).
+
+### `dev recreate`
+
+`dev recreate <name>` replaces a container with a fresh one of the same name from the current image. Use it to get a new image into a container, or to change `--auth-method` or `--pi`. The work and the agents' context are kept:
+
+- **Workspace.** It goes to `dev-auto/<name>/main` as a `WIP sync` commit, uncommitted and untracked files included, like `dev see`. The new container checks the branch out. The branch must be checked out in the container. On another branch or a detached HEAD, recreate refuses. Files git ignores, stashes and branches outside `dev-auto/<name>/` are not kept.
+- **Branches.** The container's other `dev-auto/<name>/*` branches are pushed to the automation fork first. No branch is deleted, on the fork or on the host. The new container continues the [auto-backup](#auto-backup) chain, and the `dev see` and `dev show` backups stay.
+- **Agents.** Their state goes to a tarball, `~/.local/share/dev-sandbox-saved/<name>-agents-<timestamp>-*.tar.gz` (mode 600), unpacked in the new container with the original file times:
+  - Claude Code's `~/.claude`: sessions with their tool output and memory, rewind checkpoints, prompt history, plans, tasks, and user-level skills, commands, agents and plugins
+  - pi's `~/.pi/agent`: sessions and trust decisions
+  - agy's `~/.gemini`: conversations
+  - Bob's `~/.bob`: its session database
+  - `~/.config/dev-sandbox`: the `claude-model` choice and the last review session
+  - `/workspace/.reviews` and `/tmp/workspace`
+
+  Settings and instructions that the image and the entrypoint provide are not kept, because the new container brings its own. Credentials are not kept either. Sign in to agy again, because `dev delete` revokes its login. Caches are rebuilt.
+- **Nothing is deleted before everything is saved.** When the workspace sync, the push or the save fails, recreate stops and the old container stays as it was.
+
+The tarball also stays for 20 days as a backup (`dev sync` prunes it). To put it back by hand, unpack it inside a container, never on the host: `dev cp <file>`, then run `tar -C / -xzf /tmp/workspace/<file>` in the container.
+
+Exit the agents before recreating: a session that still runs loses what it writes after the save. Afterwards, `claude -c` continues the newest Claude Code session in `/workspace`, `claude -r` lists all of them, and `claude-resume` takes the last `dev review` session. For pi, run `pi -c`.
 
 ### Backup safety
 
@@ -476,7 +501,7 @@ cd ~/sources/quarkus && dev new foo  # → quarkus template (profiles: java)
 Every container ships both Java and Go stacks:
 - **Java:** SDKMAN + JDK 21 Temurin, Maven
 - **Go:** Go SDK, kubectl, Kind, Helm, Terraform, golangci-lint, Delve, gotestfmt, govulncheck
-- **Shared:** Git, gcc/g++, Make, podman-compose, Claude Code, Bob Shell, Antigravity CLI
+- **Shared:** Git, gcc/g++, Make, podman-compose, Claude Code, Bob Shell, Antigravity CLI, pi
 
 Projects pre-baked into the image (keycloak, quarkus) start instantly. Other templates clone from the host source on first start.
 
@@ -498,6 +523,8 @@ The `profiles` field in `project-templates.conf` is a comma-separated list that 
 - `id_ed25519_container` — container-only SSH key for sshd access (not authorized on GitHub; only the `.pub` is mounted)
 - `gh-pat-container` — short-lived read-only fine-grained PAT for public repos (injected into containers for `gh` CLI rate limits)
 - `ibm_bob_shell_api.key` — IBM Bob Shell API key (injected via podman secret, never volume-mounted; readable only by `bobrunner` user inside containers)
+- `claude-oauth-token` — Claude subscription token for Claude Code (read only by the host proxy, **never enters containers**; see [Claude auth and models](#claude-auth-and-models))
+- `claude-api-key` — Anthropic API key from the Claude Console for pi (read only by the host proxy, **never enters containers**; see [pi with an Anthropic API key](#pi-with-an-anthropic-api-key))
 
 Token expiry warnings appear automatically when using `dev` commands.
 
@@ -527,9 +554,48 @@ On first `api-key` use, `dev` asks for a token from `env -u CLAUDE_CODE_USE_VERT
 - Vertex containers use the `model` from `configs/claude-settings.json` and pin the aliases with `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_FABLE_MODEL` (from `DEV_VERTEX_OPUS_MODEL` / `DEV_VERTEX_FABLE_MODEL`), because the newest model of a family may not be enabled for the Vertex project.
 - Inside a container, `opus` and `fable` start Claude Code with that model (`opus -r <session>` etc. pass arguments through), and `claude-model opus|fable|<model>` changes the default for plain `claude` and for `dev review` in that container (persisted; `claude-model reset` restores the container default, `claude-model` shows it). `/model` inside a session still overrides everything for that session.
 
-The token works like the Vertex credentials: it **never enters the VM**. The container gets `ANTHROPIC_BASE_URL=http://host.internal:<port>/anthropic` and a placeholder `ANTHROPIC_AUTH_TOKEN`; `dev-proxy.py` replaces the auth with the real token and forwards to `api.anthropic.com`. Per-port rules: a container's port serves either Vertex or the subscription (never both), and only `/v1/messages`, `/v1/messages/count_tokens` and `/v1/models` are forwarded. The proxy reads the token file on every request, so rotation is just replacing the file.
+The token works like the Vertex credentials: it **never enters the VM**. The container gets `ANTHROPIC_BASE_URL=http://host.internal:<port>/anthropic` and a placeholder `ANTHROPIC_AUTH_TOKEN`; `dev-proxy.py` replaces the auth with the real token and forwards to `api.anthropic.com`. Per-port rules: a container's port serves either Vertex or the subscription (never both), and only `/v1/messages`, `/v1/messages/count_tokens` and `/v1/models` are forwarded. The proxy reads the token file on every request, so rewriting the file rotates the token at once. A file created after the proxy started, or moved over the old one, is seen only after a proxy restart (see [Sandboxed proxy](#security-model)).
 
 Caveats: a compromised agent can still spend subscription usage through the proxy while its container exists (same as Vertex), but cannot take the token with it. This relies on the API accepting subscription tokens with the `oauth-2025-04-20` beta header — not an officially documented setup, so it may break. Claude Code sees itself as API-key authenticated, so `/status` does not show plan usage; check it on claude.ai.
+
+### pi with an Anthropic API key
+
+[pi](https://pi.dev) is a minimal coding agent without permission prompts. Every image has it, but it gets answers only in a container created with `--pi`. It uses an Anthropic API key from the Claude Console, billed per token, and never the Claude subscription. Claude Code never uses the API key.
+
+Setup, once:
+
+1. Save the API key to `keys/claude-api-key`. `dev` sets mode 600. Cap what it can cost in the Console: with prepaid credits and auto-reload off, the most is the credit left. Otherwise set a spend limit.
+2. After updating these scripts, restart the proxy, which keeps running the old `dev-proxy.py`: `kill "$(cat /run/user/$(id -u)/dev-proxy.pid)"`. The next `dev` command starts it again.
+
+Then create the container with `--pi` (`dev new fix-auth --pi`, `dev . --pi`, `dev <url> --pi`), or switch an existing one with `dev recreate --pi fix-auth`, which also brings it a current image. `dev recreate` keeps the setting unless `--pi=off` is given, and keeps pi's sessions (see [`dev recreate`](#dev-recreate)). `DEV_PI=on` in `config.local` makes `--pi` the default for new containers, and `--pi=off` overrides it. In a container without it, `pi` only says how to enable it.
+
+The key works like the subscription token: it **never enters the VM**. The entrypoint writes `~/.pi/agent/models.json` with the base URL `http://host.internal:<port>/pi-anthropic` and a placeholder key. `dev-proxy.py` replaces the auth with the real key and forwards to `api.anthropic.com`. Per-port rules: only the port of a container created with `--pi` serves this route, and only `/v1/messages`, `/v1/messages/count_tokens` and `/v1/models` are forwarded. The subscription route never sends the API key, and this route never sends the subscription token. pi ignores `ANTHROPIC_BASE_URL`, so it cannot reach Claude Code's route by accident. The proxy relays the request body unchanged, so `models.json` also turns on message threads, which pi otherwise enables only for `api.anthropic.com`: each turn sends only the new messages. The entrypoint updates only these fields, so other changes to `models.json` stay.
+
+The image installs pi under `/opt/pi`, owned by root, with the dependency versions of the lock file that pi's own installer uses and without npm install scripts. Containers set `PI_OFFLINE=1`, so pi contacts nothing but the host proxy. Without it, interactive pi would check `pi.dev` for a new version and for package updates, refresh its list of models and their metadata (context sizes, prices, thinking levels) from `pi.dev` every 4 hours, and download the latest `rg` and `fd` from GitHub, unverified, when they are missing. The image brings all of that instead: a new image brings a new pi with its list of models, and `rg` and `fd` come from Fedora's `ripgrep` and `fd-find` packages. `pi update` could not change the root-owned install anyway. pi starts in its regular terminal mode, which keeps the terminal's scrollback; `/settings` switches it to fullscreen. pi gets the sandbox instructions that Claude Code gets, as `~/.pi/agent/AGENTS.md`.
+
+Risks, and how pi differs from Claude Code here:
+
+- Anything that runs in a `--pi` container can spend the key's credit through the proxy while the container exists, such as a compromised agent or a malicious dependency in a build. It can also answer its own prompts with it. It cannot take the key with it. If you suspect abuse, delete the key in the Console.
+- pi has no permission system. It runs every command as `dev` without asking, like Claude Code in this sandbox, which runs with permissions bypassed.
+- pi loads `AGENTS.md` and `CLAUDE.md` of the working directory and its parents without asking, so a malicious repository can steer it, as it can any agent.
+- Project resources that run code inside pi need a trust decision per container: `.pi/settings.json` (it can install packages), `.pi/extensions`, `.pi/skills`, `.agents/skills`. Quarkus has `.agents/skills`, so pi asks there once. Answer no for a repository you do not trust.
+- Extensions and pi packages (`pi install ...`) are code that runs with pi's permissions, and anything in the container can spend the key. None is installed: `pi list` shows no packages, and only pi's own built-in extensions exist (`codemode` and `tool_search`, off until enabled, `mcp` without servers, `llama`). `pi install` needs network access: `env -u PI_OFFLINE pi install ...`. Install only what you trust, at a pinned version. The pi package ships example extensions in `/opt/pi/node_modules/@earendil-works/pi-coding-agent/examples/extensions` (`plan-mode`, `subagent`, `handoff`, ...), which add no new code to trust: `pi -e <path>` tries one, its path in `extensions` in `~/.pi/agent/settings.json` keeps it.
+- Do not run `/login` in a container. Nothing needs it, and it would store a credential in `~/.pi/agent/auth.json`, where everything in the VM can read it.
+- `/share` uploads the session, to a GitHub gist or to Radius. Review it first.
+
+Models: pi starts with its own default for Anthropic, the newest Opus it knows (Claude Opus 5.5 in pi 1.7.0), so nothing needs configuring. `pi --model fable`, `--model sonnet` and `--model haiku` take the newest model of that family, like Claude Code's aliases. `/model` switches within a session; `Ctrl+S` there saves a default. The thinking level (`/thinking`, `Shift+Tab`) is pi's effort, `medium` by default, where Claude Code here runs at `max`. Higher levels think longer, which costs more output tokens. `/session` shows a session's tokens and cost. For up to 30 minutes after a task, pi may refresh the prompt cache when it expects that to save money (`cacheWarming` in `~/.pi/agent/settings.json`, default `idle`). `streaming` limits that to running tasks, `off` turns it off.
+
+Quick reference (start it in `/workspace`):
+
+```
+pi                    start; pi -c continues the last session of this directory
+Enter                 send (Shift+Enter: new line). @ adds a file, !cmd runs a command and shows pi its output
+Enter while working   steer the current task; Alt+Enter queues a follow-up; Escape stops pi
+/model  /thinking     model, reasoning level (Shift+Tab cycles the levels)
+/new  /resume         fresh session, another saved session
+/session  /compact    tokens and cost so far, shrink the history sent each turn
+Ctrl+D                exit (empty editor), or Ctrl+C twice
+```
 
 ## How it works
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Dev sandbox proxy: Vertex AI auth + Claude subscription auth + Git SSH bridge + MCP reverse proxy.
+"""Dev sandbox proxy: Vertex AI auth + Claude subscription auth + pi API key + Git SSH bridge + MCP reverse proxy.
 
 - Vertex AI: adds Google auth token to Claude Code's API requests
 - Claude subscription (--auth-method=api-key): adds the host-only OAuth token
   from `claude setup-token` to requests under /anthropic/ (never enters the VM)
+- pi (containers created with --pi): adds the host-only Anthropic API key from
+  keys/claude-api-key to requests under /pi-anthropic/ (never enters the VM)
 - Git: bridges HTTP smart protocol from containers to GitHub via SSH key
 - MCP: reverse-proxies host MCP SSE servers (e.g. JetBrains) into containers
 - Branch isolation: per-container ports restrict git push to allowed branches
@@ -38,11 +40,17 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _KEYS_DIR = os.path.join(os.path.dirname(_SCRIPT_DIR), "keys")
 SSH_KEY = os.path.join(_KEYS_DIR, "id_ed25519_dev_automation")
 CLAUDE_TOKEN_FILE = os.path.join(_KEYS_DIR, "claude-oauth-token")
+# A Claude Console API key, billed per token. Only pi uses it, through its own
+# route: the subscription route never sends it and this route never sends the
+# subscription token.
+PI_API_KEY_FILE = os.path.join(_KEYS_DIR, "claude-api-key")
 
 ANTHROPIC_UPSTREAM_HOST = "api.anthropic.com"
 ANTHROPIC_PREFIX = "/anthropic"
+PI_ANTHROPIC_PREFIX = "/pi-anthropic"
 ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20"
-# Only what Claude Code needs; everything else on the subscription is refused.
+# Only what Claude Code and pi need; everything else (Batches, Files, Skills,
+# the Admin API, ...) is refused on both routes.
 ANTHROPIC_ALLOWED_PATHS = ("/v1/messages", "/v1/messages/count_tokens")
 ANTHROPIC_ALLOWED_PREFIXES = ("/v1/models/",)
 # Never forwarded upstream (auth is replaced; hop-by-hop headers are per-connection;
@@ -133,14 +141,21 @@ def _get_auth_method(port):
     return "vertex"
 
 
-def _read_claude_token():
-    """Read the subscription token on every request so rotation needs no restart."""
+def _pi_enabled(port):
+    """Whether the container on this port was created with --pi."""
+    with _port_mapping_lock:
+        entry = _port_mapping.get(str(port))
+    return bool(entry and entry.get("pi") is True)
+
+
+def _read_secret(path):
+    """Read a credential on every request so rotation needs no restart."""
     try:
-        with open(CLAUDE_TOKEN_FILE) as fh:
-            token = fh.read().strip()
+        with open(path) as fh:
+            secret = fh.read().strip()
     except OSError:
         return None
-    return token or None
+    return secret or None
 
 
 def _get_branch_prefix(port):
@@ -421,26 +436,52 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             conn.close()
         log.info("POST %s status=%d stream=%s", self.path, status, is_stream)
 
-    def _forward_anthropic(self, method):
-        """Forward Claude Code API requests with the host-only subscription token."""
-        port = self.server.server_address[1]
-        if _get_auth_method(port) != "api-key":
-            self.send_error(403, "Claude subscription is not enabled for this container")
-            return
+    def _send_api_error(self, status, message, retry=False):
+        """Answer an Anthropic API request with an error in the API's own format,
+        which Claude Code and pi show as a message rather than an HTML page. The
+        connection is closed, like send_error does, because the request body may
+        not have been read."""
+        error_type = "permission_error" if status == 403 else "api_error"
+        body = json.dumps({"type": "error", "error": {"type": error_type, "message": message}}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        if not retry:
+            self.send_header("x-should-retry", "false")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
 
-        upstream_path = self.path[len(ANTHROPIC_PREFIX):] or "/"
+    def _forward_anthropic(self, method, pi=False):
+        """Forward Anthropic API requests with a host-only credential that replaces
+        whatever auth the guest sent: the subscription token for Claude Code under
+        /anthropic/, or (pi=True) the API key for pi under /pi-anthropic/."""
+        port = self.server.server_address[1]
+        if pi:
+            if not _pi_enabled(port):
+                self._send_api_error(403, "pi is not enabled for this container (on the host: dev recreate --pi <name>)")
+                return
+            prefix, secret_file, what = PI_ANTHROPIC_PREFIX, PI_API_KEY_FILE, "pi API key"
+        else:
+            if _get_auth_method(port) != "api-key":
+                self._send_api_error(403, "Claude subscription is not enabled for this container")
+                return
+            prefix, secret_file, what = ANTHROPIC_PREFIX, CLAUDE_TOKEN_FILE, "subscription"
+
+        upstream_path = self.path[len(prefix):] or "/"
         path_only = upstream_path.split("?", 1)[0]
         if (".." in path_only or "%" in path_only or "//" in path_only
                 or not (path_only in ANTHROPIC_ALLOWED_PATHS
                         or path_only == "/v1/models"
                         or path_only.startswith(ANTHROPIC_ALLOWED_PREFIXES))):
-            log.warning("Refused Anthropic path %s on port %d", path_only, port)
-            self.send_error(403, "Path not allowed")
+            log.warning("Refused Anthropic path %s on port %d (%s)", path_only, port, what)
+            self._send_api_error(403, f"Path not allowed by the dev proxy: {path_only}")
             return
 
-        token = _read_claude_token()
-        if not token:
-            self.send_error(503, f"Claude subscription token missing: {CLAUDE_TOKEN_FILE}")
+        secret = _read_secret(secret_file)
+        if not secret:
+            self._send_api_error(503, f"Credential missing for {what}: {secret_file}")
             return
 
         content_length = int(self.headers.get("Content-Length", 0) or 0)
@@ -456,10 +497,14 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
                 betas.extend(b.strip() for b in value.split(",") if b.strip())
                 continue
             upstream_headers[name] = value
-        if ANTHROPIC_OAUTH_BETA not in betas:
-            betas.append(ANTHROPIC_OAUTH_BETA)
-        upstream_headers["anthropic-beta"] = ",".join(betas)
-        upstream_headers["Authorization"] = f"Bearer {token}"
+        if pi:
+            upstream_headers["x-api-key"] = secret
+        else:
+            if ANTHROPIC_OAUTH_BETA not in betas:
+                betas.append(ANTHROPIC_OAUTH_BETA)
+            upstream_headers["Authorization"] = f"Bearer {secret}"
+        if betas:
+            upstream_headers["anthropic-beta"] = ",".join(betas)
         upstream_headers["Accept-Encoding"] = "identity"
         if raw_body is not None:
             upstream_headers["Content-Length"] = str(len(raw_body))
@@ -470,7 +515,7 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             upstream_resp = conn.getresponse()
         except Exception as exc:
             log.error("Anthropic upstream connection failed: %s", exc)
-            self.send_error(502, f"Upstream error: {exc}")
+            self._send_api_error(502, f"Upstream error: {exc}", retry=True)
             return
 
         status = upstream_resp.status
@@ -502,8 +547,8 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             pass
         finally:
             conn.close()
-        log.info("%s %s status=%d stream=%s (subscription, port %d)",
-                 method, path_only, status, is_stream, port)
+        log.info("%s %s status=%d stream=%s (%s, port %d)",
+                 method, path_only, status, is_stream, what, port)
 
     def _relay_sse(self, name):
         if name not in MCP_SERVERS:
@@ -598,6 +643,8 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._forward_git("GET")
         elif self.path.startswith(ANTHROPIC_PREFIX + "/"):
             self._forward_anthropic("GET")
+        elif self.path.startswith(PI_ANTHROPIC_PREFIX + "/"):
+            self._forward_anthropic("GET", pi=True)
         elif MCP_SERVERS and self.path == "/mcp/config":
             self._serve_mcp_config()
         elif MCP_SERVERS and self.path.startswith("/mcp/"):
@@ -614,6 +661,8 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._forward_git("POST")
         elif self.path.startswith(ANTHROPIC_PREFIX + "/"):
             self._forward_anthropic("POST")
+        elif self.path.startswith(PI_ANTHROPIC_PREFIX + "/"):
+            self._forward_anthropic("POST", pi=True)
         elif MCP_SERVERS and self.path.startswith("/mcp/"):
             path = self.path
             query = ""
@@ -713,7 +762,8 @@ def main():
     log.info("Git SSH key: %s", SSH_KEY)
     log.info("Vertex AI: %s", UPSTREAM_HOST)
     log.info("Claude subscription: %s (token %s)", ANTHROPIC_UPSTREAM_HOST,
-             "present" if _read_claude_token() else "not configured")
+             "present" if _read_secret(CLAUDE_TOKEN_FILE) else "not configured")
+    log.info("pi API key: %s", "present" if _read_secret(PI_API_KEY_FILE) else "not configured")
     log.info("MCP servers: %s", list(MCP_SERVERS.keys()) or "none")
 
     server.serve_forever()
