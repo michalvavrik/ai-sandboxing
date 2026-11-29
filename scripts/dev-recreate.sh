@@ -132,6 +132,7 @@ if [[ -n "${_devrc_shown:-}" ]]; then
 fi
 
 # Restore the agents' state (and a study workspace), then enter over SSH
+_dev_ensure_proxy "$_devrc_name"
 podman start "$_devrc_name" >/dev/null
 _dev_update_ssh_config "$_devrc_name"
 echo "Waiting for SSH..."

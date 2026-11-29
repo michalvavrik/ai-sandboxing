@@ -113,7 +113,7 @@ _dev_lock_shared
 
 # Existing container — ensure it is up and enter it.
 if _dev_container_exists "$_devbp_name"; then
-    _dev_ensure_proxy
+    _dev_ensure_proxy "$_devbp_name"
     _dev_ensure_running "$_devbp_name"
     _dev_lock_release
     [[ "${DEV_SKIP_ENTER:-}" == "1" ]] || _dev_ssh_cmd "$_devbp_name"
@@ -132,6 +132,7 @@ export DEV_BACKPORT_ISSUE="$_devbp_issue_url"
 _dev_create_container "$_devbp_name" "$_devbp_key"
 
 echo "Starting container '${_devbp_name}'..."
+_dev_ensure_proxy "$_devbp_name"
 podman start "$_devbp_name" >/dev/null
 _dev_update_ssh_config "$_devbp_name"
 if ! _dev_wait_ssh "$_devbp_name"; then

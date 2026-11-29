@@ -64,6 +64,13 @@ _ANTHROPIC_DROP_RESP = {
     "content-length", "connection", "keep-alive", "transfer-encoding",
     "content-encoding", "set-cookie", "trailer", "upgrade",
 }
+# Headers that only web browsers send: Origin with every request but GET and
+# HEAD, Sec-Fetch-Site with every request (Chrome, Firefox, Safari). A web page
+# in a browser on the host reaches these ports, and its "simple" requests need
+# no permission: it could push through the git bridge, by DNS rebinding too.
+# No client of this proxy sends either one (Claude Code, pi, git, curl). Not all
+# Sec-Fetch-* headers: Node's fetch, which pi uses, adds Sec-Fetch-Mode.
+_BROWSER_ONLY_HEADERS = ("Origin", "Sec-Fetch-Site")
 
 if not PROJECT_ID:
     print("Error: ANTHROPIC_VERTEX_PROJECT_ID must be set", file=sys.stderr)
@@ -294,6 +301,18 @@ def _parse_git_path(request_path):
 
 class _ProxyHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def _refuse_browser(self):
+        """Refuse a request from a web browser (_BROWSER_ONLY_HEADERS); True when
+        refused."""
+        sent = [name for name in _BROWSER_ONLY_HEADERS if self.headers.get(name) is not None]
+        if not sent:
+            return False
+        log.warning("Refused a browser request on port %d: %s %s (%s)",
+                    self.server.server_address[1], self.command, self.path.split("?", 1)[0][:100],
+                    ", ".join(f"{name}: {self.headers.get(name)[:100]}" for name in sent))
+        self.send_error(403, "Requests from web browsers are refused")
+        return True
 
     def _handle_git_refs(self, repo_path, service):
         """GET /info/refs?service=<service> — bridge to SSH."""
@@ -647,6 +666,8 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self._refuse_browser():
+            return
         if self.path.startswith("/git/"):
             self._forward_git("GET")
         elif self.path.startswith(ANTHROPIC_PREFIX + "/"):
@@ -665,6 +686,8 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self._refuse_browser():
+            return
         if self.path.startswith("/git/"):
             self._forward_git("POST")
         elif self.path.startswith(ANTHROPIC_PREFIX + "/"):

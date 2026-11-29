@@ -9,4 +9,4 @@ _dev_create_container "$_devnew_name" "${2:-}"
 
 echo "Entering container '${_devnew_name}'..."
 _dev_lock_release
-exec podman start -ai "$_devnew_name"
+_dev_console "$_devnew_name"

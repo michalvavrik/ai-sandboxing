@@ -33,6 +33,9 @@ readonly DEV_PROXY_BASE_PORT=9222
 # it after raising the number: _dev_assign_proxy_port refuses ports the host
 # firewall does not cover.
 readonly DEV_PROXY_PORT_COUNT="${DEV_PROXY_PORTS:-9}"
+# How long a dev command's lease keeps the proxy up for a container that does
+# not run yet (see _dev_maybe_stop_proxy).
+readonly DEV_PROXY_LEASE_SECONDS=300
 readonly DEV_CLAUDE_TOKEN_FILE="${DEV_KEYS_DIR}/claude-oauth-token"
 # Anthropic API key (Claude Console) for pi. Stays on the host: dev-proxy.py
 # adds it to the requests of containers created with --pi.
@@ -653,7 +656,42 @@ _dev_warn_stale_proxy() {
     echo "         Restart it: kill \"\$(cat ${_dev_pf})\"   (the next dev command starts it again)" >&2
 }
 
+# The proxy runs while a dev container needs it. A dev command about to start a
+# container takes a lease on the proxy for it first: a file named after the
+# container, dated when it was taken (_dev_ensure_proxy <name>). When a
+# container stops or goes through dev, the command gives its lease up and stops
+# the proxy unless another dev container runs or holds a recent lease
+# (_dev_maybe_stop_proxy). Both hold a lock, so that a stop cannot fall between
+# another command's lease and its container start.
+_dev_proxy_lease_dir() {
+    echo "$(dirname "$(_dev_pid_file)")/dev-proxy-leases"
+}
+
+# fd 9 (fd 8 is the container-creation lock). Closing it releases the lock, so
+# the proxy daemon must not inherit it. Held a minute, something hangs: go on.
+_dev_proxy_lock() {
+    exec 9>>"$(dirname "$(_dev_pid_file)")/dev-proxy.lock"
+    flock -w 60 9 || true
+}
+
+_dev_proxy_unlock() {
+    exec 9>&-
+}
+
+# Make sure the proxy runs; with <name>, take a lease for that container first.
 _dev_ensure_proxy() {
+    local _dev_rc=0 _dev_leases
+    _dev_proxy_lock
+    if [[ -n "${1:-}" ]]; then
+        _dev_leases="$(_dev_proxy_lease_dir)"
+        { mkdir -p "$_dev_leases" && touch "${_dev_leases}/$1"; } || true
+    fi
+    _dev_start_proxy || _dev_rc=$?
+    _dev_proxy_unlock
+    return "$_dev_rc"
+}
+
+_dev_start_proxy() {
     local _dev_pf _dev_ptf
     _dev_pf="$(_dev_pid_file)"
     _dev_ptf="$(_dev_port_file)"
@@ -681,9 +719,12 @@ _dev_ensure_proxy() {
     fi
 
     echo "Starting dev proxy..."
-    # 8>&-: the daemon must not inherit the container-creation lock (fd 8).
+    # The daemon outlives this command, so it gets none of its streams: an
+    # inherited stdout keeps a pipe the command writes to (dev ... | tee) open,
+    # its reader waiting, until the proxy stops. Nor the container-creation lock
+    # (fd 8) or the proxy lock (fd 9): it would hold them as long as it runs.
     DEV_PROXY_PID_FILE="$_dev_pf" DEV_PROXY_PORT_FILE="$_dev_ptf" \
-        _dev_run_proxy 2>/dev/null 8>&- &
+        _dev_run_proxy </dev/null >/dev/null 2>&1 8>&- 9>&- &
     disown
 
     local _dev_wait=0
@@ -698,23 +739,57 @@ _dev_ensure_proxy() {
     fi
 }
 
+# Give up the lease of <name>, a container that stopped or was deleted, and stop
+# the proxy when no dev container needs it any more: none runs, and no lease is
+# younger than DEV_PROXY_LEASE_SECONDS (a container being started right now).
+# An older lease of a container that does not run was left by a session that
+# ended without this check, such as a closed terminal, and goes. When podman
+# cannot tell what runs, the proxy stays.
 _dev_maybe_stop_proxy() {
-    local _dev_count
-    _dev_count=$(podman ps -a --filter="label=${DEV_LABEL}" --format "{{.Names}}" 2>/dev/null | grep -c . || true)
-
-    if (( _dev_count == 0 )); then
-        local _dev_pf _dev_ptf _dev_mapfile
-        _dev_pf="$(_dev_pid_file)"
-        _dev_ptf="$(_dev_port_file)"
-        _dev_mapfile="$(_dev_proxy_mapping_file)"
-
-        rm -f "$_dev_mapfile"
-        if [[ -f "$_dev_pf" ]]; then
-            kill "$(cat "$_dev_pf")" 2>/dev/null || true
-            rm -f "$_dev_pf" "$_dev_ptf"
-            echo "Proxy stopped (no dev containers remain)."
-        fi
+    local _dev_gone="${1:-}" _dev_leases _dev_lease _dev_running _dev_taken _dev_now
+    local _dev_needed=false _dev_pf _dev_ptf
+    _dev_pf="$(_dev_pid_file)"
+    _dev_ptf="$(_dev_port_file)"
+    _dev_leases="$(_dev_proxy_lease_dir)"
+    _dev_proxy_lock
+    [[ -z "$_dev_gone" ]] || rm -f "${_dev_leases}/${_dev_gone}"
+    if ! _dev_running=$(podman ps --filter="label=${DEV_LABEL}" --filter=status=running --format '{{.Names}}' 2>/dev/null); then
+        _dev_proxy_unlock
+        return 0
     fi
+    [[ -z "$_dev_running" ]] || _dev_needed=true
+    _dev_now=$(date +%s)
+    for _dev_lease in "$_dev_leases"/*; do
+        _dev_taken=$(stat -c %Y "$_dev_lease" 2>/dev/null) || continue
+        if grep -qxF "${_dev_lease##*/}" <<< "$_dev_running" \
+            || (( _dev_now - _dev_taken < DEV_PROXY_LEASE_SECONDS )); then
+            _dev_needed=true
+        else
+            rm -f "$_dev_lease"
+        fi
+    done
+    # No dev container left at all: their port mapping goes too.
+    if [[ -z "$(podman ps -a --filter="label=${DEV_LABEL}" --format '{{.Names}}' 2>/dev/null)" ]]; then
+        rm -f "$(_dev_proxy_mapping_file)"
+    fi
+    if [[ "$_dev_needed" == false && -f "$_dev_pf" ]]; then
+        kill "$(cat "$_dev_pf")" 2>/dev/null || true
+        rm -f "$_dev_pf" "$_dev_ptf"
+        echo "Proxy stopped (no dev container runs)."
+    fi
+    _dev_proxy_unlock
+}
+
+# Attach to the console of container <name>, starting it, until its main shell
+# ends; then stop the proxy if nothing needs it any more. Detaching (ctrl-p
+# ctrl-q) leaves the container running, which keeps the proxy. Returns the exit
+# status of that shell.
+_dev_console() {
+    local _dev_rc=0
+    _dev_ensure_proxy "$1"
+    podman start -ai "$1" || _dev_rc=$?
+    _dev_maybe_stop_proxy "$1" || true
+    return "$_dev_rc"
 }
 
 _dev_proxy_port() {
@@ -936,7 +1011,7 @@ _dev_create_container() {
     local _dev_pi="${DEV_PI_OVERRIDE:-${DEV_PI:-off}}"
     _dev_check_pi "$_dev_pi" || return 1
 
-    _dev_ensure_proxy
+    _dev_ensure_proxy "$_dev_name"
 
     # Warn if image is stale (>4 days old)
     local _dev_img_date
@@ -1143,7 +1218,7 @@ _dev_ensure_running() {
     _DEV_WAS_STOPPED=false
     if ! _dev_container_running "$_dev_name"; then
         _DEV_WAS_STOPPED=true
-        _dev_ensure_proxy
+        _dev_ensure_proxy "$_dev_name"
         podman start "$_dev_name" >/dev/null
         _dev_update_ssh_config "$_dev_name"
         if ! _dev_wait_ssh "$_dev_name"; then
@@ -1164,6 +1239,7 @@ _dev_stop_if_was_stopped() {
         # Flush first; a plain `sync` needs no privileges.
         _dev_ssh_cmd "$_dev_name" sync </dev/null 2>/dev/null || true
         podman stop "$_dev_name" >/dev/null
+        _dev_maybe_stop_proxy "$_dev_name" || true
     fi
 }
 

@@ -86,7 +86,7 @@ fi
 
 _dev_push_to_container_branch "$_devshow_src_dir" "$_devshow_name" HEAD "$_devshow_repo"
 
-_dev_ensure_proxy
+_dev_ensure_proxy "$_devshow_name"
 
 _dev_ensure_running "$_devshow_name"
 _dev_warn_if_backup_stale "$_devshow_name"

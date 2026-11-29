@@ -9,6 +9,7 @@ _devlocal_template_key=$(_dev_detect_template_from_cwd) || true
 _devlocal_start() {
     if [[ "${DEV_SKIP_ENTER:-}" == "1" ]]; then
         echo "Starting container '${_devlocal_name}'..."
+        _dev_ensure_proxy "$_devlocal_name"
         podman start "$_devlocal_name" >/dev/null
         _dev_update_ssh_config "$_devlocal_name"
         if ! _dev_wait_ssh "$_devlocal_name"; then
@@ -18,7 +19,7 @@ _devlocal_start() {
         exit 0
     fi
     echo "Entering container '${_devlocal_name}'..."
-    exec podman start -ai "$_devlocal_name"
+    _dev_console "$_devlocal_name"
 }
 
 # Study directory: no git, nothing to push — the container reads the directory
@@ -93,7 +94,7 @@ fi
 
 # Existing container — refresh and re-enter
 if _dev_container_exists "$_devlocal_name"; then
-    _dev_ensure_proxy
+    _dev_ensure_proxy "$_devlocal_name"
 
     if ! _dev_container_running "$_devlocal_name"; then
         podman start "$_devlocal_name"

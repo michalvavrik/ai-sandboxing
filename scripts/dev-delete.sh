@@ -161,7 +161,8 @@ for _devdel_img in "${DEV_DISK_DIR}/"*.img; do
 done
 
 podman image prune -f &>/dev/null &
-_dev_maybe_stop_proxy
+# Not during dev recreate: the container comes back at once.
+[[ "${DEV_SKIP_BRANCH_CLEANUP:-}" == "1" ]] || _dev_maybe_stop_proxy "$_devdel_name"
 
 # Warn if images are using too much disk
 _devdel_img_size=$(podman system df --format '{{.Size}}' 2>/dev/null | head -1)

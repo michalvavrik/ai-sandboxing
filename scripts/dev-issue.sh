@@ -67,7 +67,7 @@ _dev_lock_shared
 
 # Existing container — refresh and re-enter
 if _dev_container_exists "$_devissue_name"; then
-    _dev_ensure_proxy
+    _dev_ensure_proxy "$_devissue_name"
 
     if ! _dev_container_running "$_devissue_name"; then
         podman start "$_devissue_name"
@@ -144,6 +144,7 @@ _dev_create_container "$_devissue_name" "$_devissue_template_key"
 
 if [[ "${DEV_SKIP_ENTER:-}" == "1" ]]; then
     echo "Starting container '${_devissue_name}'..."
+    _dev_ensure_proxy "$_devissue_name"
     podman start "$_devissue_name" >/dev/null
     sleep 3
     _dev_update_ssh_config "$_devissue_name"
@@ -158,5 +159,5 @@ if [[ "${DEV_SKIP_ENTER:-}" == "1" ]]; then
 else
     echo "Entering container '${_devissue_name}'..."
     _dev_lock_release
-    exec podman start -ai "$_devissue_name"
+    _dev_console "$_devissue_name"
 fi

@@ -11,12 +11,11 @@ if ! _dev_container_exists "$_deventer_name"; then
     exit 1
 fi
 
-_dev_ensure_proxy
-
 if _dev_container_running "$_deventer_name"; then
+    _dev_ensure_proxy "$_deventer_name"
     _dev_update_ssh_config "$_deventer_name"
     _dev_ssh_cmd "$_deventer_name"
 else
     echo "Starting container '${_deventer_name}'..."
-    exec podman start -ai "$_deventer_name"
+    _dev_console "$_deventer_name"
 fi
