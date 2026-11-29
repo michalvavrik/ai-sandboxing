@@ -603,11 +603,11 @@ _dev_reconcile_port_mapping() {
 # rest of keys/), the gcloud ADC and ~/.claude.json, the runtime dir, and
 # (read-only) GitHub's host keys from ~/.ssh/known_hosts — so a compromise can't
 # read the rest of $HOME or the other keys. A key file is bound when the proxy
-# starts: one created later, or replaced by a new file (mv), is seen only after
-# a proxy restart; rewriting it in place is seen at once. It still runs as the
-# same user (file perms unchanged) and must outlive the dev command, so no
-# pid/user/net unshare and no --die-with-parent. Refuses to run unconfined if
-# bwrap is missing.
+# starts: rewriting, emptying or deleting it is seen at once, one created later
+# or moved over the old one only after a proxy restart (requests needing it fail
+# until then). It still runs as the same user (file perms unchanged) and must
+# outlive the dev command, so no pid/user/net unshare and no --die-with-parent.
+# Refuses to run unconfined if bwrap is missing.
 _dev_run_proxy() {
     local _dev_py=(python3 "${DEV_SCRIPTS_DIR}/dev-proxy.py")
     if ! command -v bwrap >/dev/null 2>&1; then

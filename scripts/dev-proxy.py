@@ -149,9 +149,14 @@ def _pi_enabled(port):
 
 
 def _read_secret(path):
-    """Read a credential on every request so rotation needs no restart."""
+    """Read a credential on every request so rotation needs no restart. The file
+    is bound into the proxy's jail at start: deleted on the host since, it still
+    reads through that bind, with no link left. It counts as missing then, so
+    that deleting it cuts the credential off at once."""
     try:
         with open(path) as fh:
+            if os.fstat(fh.fileno()).st_nlink == 0:
+                return None
             secret = fh.read().strip()
     except OSError:
         return None
@@ -479,9 +484,12 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._send_api_error(403, f"Path not allowed by the dev proxy: {path_only}")
             return
 
+        # 403 and not 503: no client may retry this (pi and Claude Code retry
+        # 5xx), and 401 would send them to a login inside the VM.
         secret = _read_secret(secret_file)
         if not secret:
-            self._send_api_error(503, f"Credential missing for {what}: {secret_file}")
+            self._send_api_error(403, f"Credential missing on the host for {what}: {secret_file}"
+                                 " (a file created after the dev proxy started needs a proxy restart)")
             return
 
         content_length = int(self.headers.get("Content-Length", 0) or 0)
