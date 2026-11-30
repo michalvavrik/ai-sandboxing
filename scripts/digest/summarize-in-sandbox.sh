@@ -22,12 +22,10 @@ done
 req="$(mktemp)"
 trap 'rm -f "$req"' EXIT
 
-# Prefill the assistant turn with "{" so the reply is JSON we can re-close.
 jq -n --arg model "$MODEL" --argjson max "$MAXTOK" \
     --rawfile sys "$PROMPT" --rawfile data "$RAW" \
     '{model: $model, max_tokens: $max, system: $sys,
-      messages: [{role: "user", content: $data},
-                 {role: "assistant", content: "{"}]}' > "$req"
+      messages: [{role: "user", content: $data}]}' > "$req"
 
 # POST with retries. Anthropic 429 (rate limit) and 529 (overloaded) are common,
 # and the proxy or network can blip. Retry those and 5xx; fail fast on other 4xx.
@@ -63,9 +61,15 @@ if [[ -z "$text" ]]; then
     exit 1
 fi
 
-gist="{${text}"
-if ! printf '%s' "$gist" | jq -e . >/dev/null 2>&1; then
-    echo "summarize: model did not return valid JSON (truncated?)" >&2
-    exit 1
-fi
+# Extract the JSON object from the reply (tolerating stray prose or code fences)
+# and validate it. The model is asked for JSON in the prompt; newer models reject
+# assistant prefill, so we parse the object out here instead of forcing it.
+gist="$(printf '%s' "$text" | python3 -c 'import sys, json
+t = sys.stdin.read()
+a, b = t.find("{"), t.rfind("}")
+if a < 0 or b <= a:
+    sys.exit("no JSON object in response")
+s = t[a:b + 1]
+json.loads(s)
+sys.stdout.write(s)')" || { echo "summarize: model did not return valid JSON" >&2; exit 1; }
 printf '%s\n' "$gist"
