@@ -612,11 +612,17 @@ elif [ -n "${DEV_TEMPLATE_KEY:-}" ]; then
 - /opt/workspace/${_ref_name} — ${_ref_id} latest main (shallow, for browsing source)"
         done
 
-        _fmt_section=''
-        if [[ "$DEV_TEMPLATE_KEY" == "keycloak/keycloak" ]]; then
-            _fmt_section='
-## Code formatting
-When you have changed code, run `mvn spotless:apply` from /workspace before running the tests or reporting the change as done — a change is not done until it is formatted. This only applies to code you changed: when you review, analyze or answer questions without changing files, do not run it and do not mention it. Mention it in a summary only if it actually reformatted something.'
+        # Per-template agent instructions: optional static Markdown appended to the
+        # generated instructions, one file per template keyed by its org/repo at
+        # configs/template-instructions/<org>/<repo>.md (baked into the image under
+        # /opt/dev/template-instructions). The file supplies its own ## headings and
+        # may contain literal $ and backticks: a parameter expansion is not rescanned
+        # for substitutions, and heredoc expansions are not word-split.
+        _tpl_instructions=''
+        _tpl_file="/opt/dev/template-instructions/${DEV_TEMPLATE_KEY}.md"
+        if [ -f "$_tpl_file" ]; then
+            _tpl_instructions="
+$(cat "$_tpl_file")"
         fi
 
         _m2_note=''
@@ -652,7 +658,6 @@ Whenever you mention a GitHub comment, review, issue, pull request, commit or CI
 
 ## Testing
 Docker is NOT installed. Podman is the container runtime. Testcontainers works with Podman out of the box (already configured via DOCKER_HOST). Always try running tests before claiming they can't run.
-${_fmt_section}
 
 ## Comments and documentation
 Write for information density. Every sentence carries something the reader needs. Cut filler, not substance. Length is fine when the content earns it, so do not pad and do not trim real information just to look short. Use the plain voice of a technical writer in full English sentences. In documentation, especially .adoc files, write short separate sentences instead of joining clauses with dashes, colons, or semicolons. Leave out only what every reader already knows, like what a loop does. Never leave something out because it looks obvious to you after reading the code. Your familiarity is not the test. When unsure whether a detail matters, keep it. The user can delete a line in a second but cannot notice a line you never wrote. Prefer clear names over comments, and let a comment explain why rather than what the code already shows. Keep comments and javadoc minimal. Add javadoc only for a public API, a public class meant for users, a point the code does not make clear, or when asked. When you move or port existing code, keep its original comments. Write a configuration property name in full every time, never only its trailing segment.
@@ -662,6 +667,7 @@ Write for information density. Every sentence carries something the reader needs
 - .issue — issue details (\`gh issue view\` output), present when working on an issue
 - .base — the upstream commit the working branch is based on, present for a branch pushed from the host or fetched from a fork; the branch's changes are \`git diff \$(cat .base)\`
 - .backport — in a backport container, the original PR, its merged commit (also at refs/backport/source) and the target branch; port that commit onto this branch
+${_tpl_instructions}
 AGENTSMD
         runuser -u dev -- bash -c 'printf ".pr\n.issue\n.base\n.pnpm-store\n" >> /workspace/.git/info/exclude'
         runuser -u dev -- git -C /workspace config core.untrackedCache true 2>/dev/null || true

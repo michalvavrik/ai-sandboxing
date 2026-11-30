@@ -73,6 +73,8 @@ All machine-specific values live in `config.local` (gitignored). The install scr
 
 Project-specific source dirs in `configs/project-templates.conf` are relative to `DEV_SOURCES_DIR` (those of study projects to `DEV_EDUCATION_DIR`).
 
+Per-template agent instructions are optional. A static Markdown file at `configs/template-instructions/<org>/<repo>.md` is appended to the in-container agent instructions (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`) for that template, with its own `##` headings. It is baked into the image, so a new file or an edit takes effect after the next image build. Quarkus uses this to tell agents that native image builds run here; Keycloak for its `spotless:apply` rule.
+
 ### Background sync
 
 A systemd user service (`dev-pull.service`) runs on graphical login and executes `dev sync`, which:

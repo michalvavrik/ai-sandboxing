@@ -152,6 +152,9 @@ USER root
 
 # ── Entrypoint (+ the sanitizer it runs after checkouts, + the auto-backup loop)
 COPY --chmod=755 entrypoint.sh scripts/dev-git-sanitize.sh scripts/dev-auto-backup.sh scripts/dev-workspace-sync.sh /opt/dev/
+
+# ── Per-template agent instructions (entrypoint loads one by DEV_TEMPLATE_KEY) ─
+COPY configs/template-instructions/ /opt/dev/template-instructions/
 ENTRYPOINT ["/opt/dev/entrypoint.sh"]
 
 # ── Runtime defaults ─────────────────────────────────────────────────────────
