@@ -5,7 +5,7 @@ RUN dnf install -y --setopt=retries=5 \
         git git-lfs curl wget jq yq zip unzip findutils procps-ng hostname \
         diffutils less iproute iptables openssh-server ripgrep fd-find \
         podman fuse-overlayfs e2fsprogs maven nodejs npm gh \
-        gcc gcc-c++ make java-devel podman-compose golang \
+        gcc gcc-c++ make java-devel podman-compose \
     && dnf clean all
 
 # ── Non-root users with rootless-Podman support ─────────────────────────────
@@ -97,28 +97,6 @@ COPY --chown=dev:dev configs/pi-settings.json /home/dev/.pi/agent/settings.json
 USER dev
 RUN curl -s "https://get.sdkman.io" | bash \
     && bash -c "source /home/dev/.sdkman/bin/sdkman-init.sh && sdk install java 21-tem"
-USER root
-
-# ── Go development tools ─────────────────────────────────────────────────────
-RUN KUBECTL_VERSION=$(curl -fsSL https://dl.k8s.io/release/stable.txt) \
-    && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl \
-    && chmod +x /usr/local/bin/kubectl \
-    && KIND_VERSION=$(curl -fsSL https://api.github.com/repos/kubernetes-sigs/kind/releases/latest | jq -r .tag_name) \
-    && curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64" -o /usr/local/bin/kind \
-    && chmod +x /usr/local/bin/kind \
-    && HELM_VERSION=$(curl -fsSL https://api.github.com/repos/helm/helm/releases/latest | jq -r .tag_name) \
-    && curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -C /tmp -xzf - \
-    && mv /tmp/linux-amd64/helm /usr/local/bin/helm && rm -rf /tmp/linux-amd64 \
-    && TF_VERSION=1.15.8 \
-    && curl -fsSL "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip" -o /tmp/terraform.zip \
-    && unzip -q /tmp/terraform.zip -d /usr/local/bin && rm /tmp/terraform.zip \
-    && curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b /usr/local/bin
-
-USER dev
-RUN export GOPATH=/home/dev/go \
-    && go install github.com/go-delve/delve/cmd/dlv@latest \
-    && go install github.com/gotesttools/gotestfmt/v2/cmd/gotestfmt@latest \
-    && go install golang.org/x/vuln/cmd/govulncheck@latest
 USER root
 
 # ── SSH directory (keys injected at runtime, NEVER baked in) ─────────────────

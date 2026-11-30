@@ -184,18 +184,6 @@ fi
 
 _has_profile() { [[ ",${DEV_PROFILES:-}," == *",$1,"* ]]; }
 
-if _has_profile go; then
-    cat >> /etc/profile.d/dev-sandbox.sh <<'GOENV'
-export GOPATH=/home/dev/go
-export GOBIN=/home/dev/go/bin
-export PATH=/home/dev/go/bin:$PATH
-GOENV
-fi
-
-if _has_profile kind; then
-    echo "export KIND_EXPERIMENTAL_PROVIDER=podman" >> /etc/profile.d/dev-sandbox.sh
-fi
-
 cat >> /etc/profile.d/dev-sandbox.sh <<'EXITSAVE'
 if [[ "${DEV_MAIN_SHELL:-}" == "1" ]]; then
     _dev_exit_flushed=false
@@ -288,68 +276,6 @@ STCONF
     chown dev:dev /home/dev/.config/containers/storage.conf
 
     runuser -u dev -- bash -c 'cd /run/user/1000 && XDG_RUNTIME_DIR=/run/user/1000 podman system service --time=0 &'
-fi
-
-# ── Kind cluster (ROOTFUL — auto-create on first start when 'kind' profile set) ──
-# Runs as VM-root: root's CAP_DAC_OVERRIDE gets past the root-owned 555 /sys/fs/cgroup
-# so the kindest/node systemd can create its cgroups. The unprivileged dev user cannot
-# (this microVM has no systemd/cgroup delegation, so rootless Kind is impossible here).
-# Root podman storage is pinned to the bounded podman disk (loop-backed ext4): this caps
-# Kind/registry image growth AND gives kubelet/cAdvisor a real block device for the node
-# rootfs — a virtiofs root fails with "no partition info for device /dev/root".
-# SECURITY: kind-profile containers therefore run Kubernetes as VM-root, and the agent
-# can reach VM-root via the cluster (cluster-admin -> privileged pod -> node). See the
-# "kind profile" security note in README. The KVM boundary still contains everything.
-if _has_profile kind && command -v kind &>/dev/null; then
-    # Kubernetes needs higher limits than the krun defaults (real guest kernel — settable).
-    sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=1048576 \
-        kernel.pid_max=32768 >/dev/null 2>&1 || true
-
-    mkdir -p /mnt/podman/root-storage /mnt/podman/root-run
-    cat > /etc/containers/kind-root-storage.conf <<'ROOTSTORE'
-[storage]
-driver = "overlay"
-graphroot = "/mnt/podman/root-storage"
-runroot = "/mnt/podman/root-run"
-ROOTSTORE
-    export CONTAINERS_STORAGE_CONF=/etc/containers/kind-root-storage.conf
-    export KIND_EXPERIMENTAL_PROVIDER=podman
-
-    # Returns kind's exit code, so success/failure is detected correctly.
-    _dev_kind_create() {
-        podman run -d --restart=always -p 127.0.0.1:5001:5000 \
-            --name kind-registry docker.io/library/registry:2 2>/dev/null || true
-        kind create cluster --name dev-k8s --wait 120s --config=- <<KINDCFG
-kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
-networking:
-  # iptables mode is fully broken on the libkrun kernel (missing xt_comment/xt_conntrack);
-  # nftables mode gives working cluster DNS + basic Service routing. Multi-endpoint Service
-  # load-balancing stays limited (kernel lacks numgen) — not a full-fidelity e2e cluster.
-  kubeProxyMode: nftables
-containerdConfigPatches:
-- |-
-  [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5001"]
-    endpoint = ["http://kind-registry:5001"]
-KINDCFG
-    }
-
-    if ! kind get clusters 2>/dev/null | grep -q "dev-k8s"; then
-        echo "Creating rootful Kind cluster with local registry..."
-        if _dev_kind_create; then
-            podman network connect kind kind-registry 2>/dev/null || true
-            install -o dev -g dev -d /home/dev/.kube
-            kind get kubeconfig --name dev-k8s > /home/dev/.kube/config
-            chown dev:dev /home/dev/.kube/config
-            echo "Kind cluster ready. Registry at localhost:5001"
-        else
-            echo "WARNING: Kind cluster creation failed — create manually (as root): KIND_EXPERIMENTAL_PROVIDER=podman kind create cluster --name dev-k8s" >&2
-        fi
-    else
-        podman start dev-k8s-control-plane kind-registry 2>/dev/null || true
-        echo "Kind cluster already exists."
-    fi
-    unset CONTAINERS_STORAGE_CONF
 fi
 
 # ── Maven cache (fuse-overlayfs as dev user) ────────────────────────────────

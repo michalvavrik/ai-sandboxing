@@ -78,19 +78,6 @@ if [[ -n "$_devpull_img_claude" && -n "$_devpull_latest_claude" && "$_devpull_im
     echo "NOTE: image has Claude Code ${_devpull_img_claude}, newest release is ${_devpull_latest_claude} (image rebuilds every 3 days; inside a container: claude install latest)"
 fi
 
-_devpull_current_tf=$(grep -oP 'TF_VERSION=\K[\d.]+' "$DEV_BASE_DIR/Containerfile" 2>/dev/null) || true
-if [[ -n "$_devpull_current_tf" ]]; then
-    _devpull_latest_tf=$(curl -fsSL --max-time 5 https://api.github.com/repos/hashicorp/terraform/releases/latest 2>/dev/null \
-        | jq -r '.tag_name // empty' | sed 's/^v//') || true
-    if [[ -n "$_devpull_latest_tf" ]]; then
-        _devpull_cur_minor="${_devpull_current_tf%.*}"
-        _devpull_lat_minor="${_devpull_latest_tf%.*}"
-        if [[ "$_devpull_lat_minor" != "$_devpull_cur_minor" ]]; then
-            echo "NOTE: Terraform ${_devpull_latest_tf} available (using ${_devpull_current_tf})"
-        fi
-    fi
-fi
-
 # ── Refresh the daily digest ──────────────────────────────────────────────────
 # Pull new public snapshots, summarize any new day in the sandbox, and re-render.
 # Best-effort: never let a digest hiccup fail the pull/sync (and login). Only

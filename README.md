@@ -8,7 +8,7 @@ This tool is (and will be even more) customized to automate my workflow and limi
 
 ## About this tool
 
-Ephemeral, microVM-isolated dev containers for AI-assisted development. Each container runs in a krun microVM (KVM-backed), gets its own kernel, and has no access to your host filesystem or services. A single container image ships both Java and Go toolchains; the template's `profiles` field controls runtime behavior (Kind cluster, Maven cache, environment).
+Ephemeral, microVM-isolated dev containers for AI-assisted development. Each container runs in a krun microVM (KVM-backed), gets its own kernel, and has no access to your host filesystem or services. The container image ships a Java toolchain. The template's `profiles` field controls runtime behavior (Maven cache, study projects).
 
 ## Security model
 
@@ -33,18 +33,6 @@ Ephemeral, microVM-isolated dev containers for AI-assisted development. Each con
 - **MCP whitelist** — only explicitly whitelisted MCP servers are proxied into containers (see `MCP_WHITELIST` in `scripts/dev-proxy.py`)
 - **Selective key mounting** — only specific key files are mounted into containers (container SSH pubkey, read-only GitHub PAT); host-only keys like `id_ed25519_dev_automation` never enter containers. The Bob API key is injected via `podman secret` (never volume-mounted)
 
-### The `kind` profile weakens in-VM isolation
-
-Containers using the `kind` profile (no bundled template currently uses it) auto-create a Kubernetes cluster with **rootful podman inside the VM**. This is required, not a shortcut: the `kindest/node` image runs systemd, which needs a root-owned cgroup that the unprivileged `dev` user cannot create — this microVM has no systemd/cgroup delegation, so rootless Kind cannot boot here. (Also, the node's kubelet needs a real block device for its rootfs, so Kind/registry storage is pinned to the bounded podman disk rather than the virtiofs root.)
-
-**Consequence — for these containers, treat the `dev`-vs-root boundary *inside the VM* as gone.** Kind's kubeconfig is cluster-admin, so the agent has a practical, non-exploit path to VM-root (cluster-admin → privileged pod → node container, which runs as VM-root). That means:
-
-- The per-container disk caps and root-owned config (guest nftables firewall, `/etc`, `/opt`, the Bob API key file) are no longer protected from the agent.
-- **Residual host risk:** a VM-root agent can write to the container's *uncapped* writable rootfs layer on the host, which could fill the host disk (DoS). Kind/registry image storage itself stays capped (pinned to the bounded podman disk).
-
-**What is _not_ affected:** the KVM boundary still fully contains the VM. Your host filesystem, Google Vertex credentials, and the GitHub-write SSH key never enter the VM, so they remain protected even against a VM-root agent. Non-`kind` containers keep the full rootless posture described above.
-
-**Functional limits (libkrun kernel ceiling).** The cluster runs on the microVM's libkrun kernel, which lacks netfilter features kube-proxy needs. iptables mode is fully broken (missing `xt_comment`/`xt_conntrack`); the entrypoint uses `nftables` mode, which is better — the control plane is healthy and CoreDNS pods reach the API server — but it still **cannot program multi-endpoint Services** (kernel lacks `numgen`), and since kube-proxy applies its ruleset atomically per sync, ClusterIP Services with more than one backing pod never program. In testing, pod → cluster-DNS (the default two-replica service) resolution failed 8/8. So **in-cluster Service networking / DNS is effectively non-functional out of the box.** Treat the `kind` profile as a **control-plane / manifest-testing** environment — `kubectl`, CRDs, applying resources, the local registry — **not** a place to run pod-to-pod Service networking or e2e. Run real e2e in CI or a real cluster.
 
 ## Prerequisites
 
@@ -510,9 +498,8 @@ cd ~/sources/quarkus && dev new foo  # → quarkus template (profiles: java)
 
 ### Pre-installed toolchains
 
-Every container ships both Java and Go stacks:
+Every container ships a Java stack:
 - **Java:** SDKMAN + JDK 21 Temurin, Maven
-- **Go:** Go SDK, kubectl, Kind, Helm, Terraform, golangci-lint, Delve, gotestfmt, govulncheck
 - **Shared:** Git, gcc/g++, Make, podman-compose, Claude Code, Bob Shell, Antigravity CLI, pi
 
 Projects pre-baked into the image (keycloak, quarkus) start instantly. Other templates clone from the host source on first start.
@@ -524,8 +511,6 @@ The `profiles` field in `project-templates.conf` is a comma-separated list that 
 | Profile | Effect |
 |---------|--------|
 | `java`  | Maven cache overlay from host `~/.m2/repository` |
-| `go`    | Sets GOPATH, GOBIN, adds `~/go/bin` to PATH |
-| `kind`  | Auto-creates a **rootful** Kind cluster + local registry (`localhost:5001`) on first start; 20 GiB podman storage. **Control-plane / manifest work only — in-cluster Service networking does not work (kernel limits), and it weakens in-VM isolation; see [the `kind` profile note](#the-kind-profile-weakens-in-vm-isolation).** |
 | `study` | Study project instead of a git project: the source dir (relative to `DEV_EDUCATION_DIR`) is mounted read-only at `/workspace/<name>`, no git, no GitHub. See [Study projects](#study-projects) |
 
 ## Keys
@@ -649,11 +634,11 @@ Configuration lives in `scripts/digest/sources.json`. It holds the repositories,
 ```
 Host                              krun MicroVM
 ├── dev-proxy.py ◄─────────────── Claude Code (Vertex AI requests)
-│   ├── ADC stays here            ├── JDK 21 / Maven / Go SDK / Kind / kubectl / Terraform
+│   ├── ADC stays here            ├── JDK 21 / Maven
 │   ├── git push (HTTP→SSH) ◄──── git push (container HTTP, proxy bridges to GitHub SSH)
 │   └── MCP SSE relay ◄────────── Claude Code (whitelisted host MCP servers)
 ├── ~/.m2/repository ──ro mount── ├── overlayfs .m2 (profile: java)
-│   (profile: java only)         ├── Kind cluster (profile: kind, auto-created on first start)
+│   (profile: java only)
 ├── podman storage ────ro mount── ├── additionalimagestores (host images available without pulling)
 ├── keys/ (individual files)      ├── credentials (mounted per-file, not whole dir)
 │   ├── id_ed25519_dev_automation │   ├── id_ed25519_container.pub  (sshd authorized_keys)
@@ -663,7 +648,7 @@ Host                              krun MicroVM
 └── dev-sandbox-disks/            └── bounded loopback disks (ext4, root:600 inside VM)
     ├── <name>.img (workspace)        ├── /mnt/bounded → /workspace, /home/dev, /tmp, /var
     └── <name>-podman.img             └── /mnt/podman  → rootless Podman storage
-        (6 GiB default, 20 GiB kind)      (Testcontainers / rootful Kind nodes)
+        (6 GiB default)                   (Testcontainers)
 ```
 
 ### Bob Shell credential isolation

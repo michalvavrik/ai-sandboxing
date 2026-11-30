@@ -267,13 +267,7 @@ _dev_commit_as_host() {
 }
 
 _dev_podman_storage_gib() {
-    local _dev_profiles="${1:-java}"
-    if _dev_has_profile "$_dev_profiles" "kind"; then
-        # Shared by dev's rootless storage and root's Kind storage (see entrypoint.sh).
-        echo 20
-    else
-        echo 6
-    fi
+    echo 6
 }
 
 # ── Workspace auto-backup status (written by scripts/dev-auto-backup.sh) ──────
@@ -1081,7 +1075,7 @@ _dev_create_container() {
     local _dev_disk_img="${DEV_DISK_DIR}/${_dev_name}.img"
     local _dev_podman_img="${DEV_DISK_DIR}/${_dev_name}-podman.img"
     local _dev_podman_gib
-    _dev_podman_gib=$(_dev_podman_storage_gib "$_dev_profiles")
+    _dev_podman_gib=$(_dev_podman_storage_gib)
     mkdir -p "$DEV_DISK_DIR"
     if [[ -f "$_dev_disk_img" ]]; then
         echo "Reusing existing bounded disk for '${_dev_name}' (${_dev_disk_gib}GiB cap)."
