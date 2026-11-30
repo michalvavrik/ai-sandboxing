@@ -1,0 +1,39 @@
+name: Daily Digest Data
+
+# Fetches the day's PUBLIC Keycloak/Quarkus activity and publishes a raw snapshot
+# to the orphan `digest-data` branch. No Anthropic key here — summarization runs
+# later on the laptop, in a sandbox, so no secret can leak into this public log or
+# the public branch even via a crafted issue/PR. Only the ephemeral, auto-masked
+# GITHUB_TOKEN is used, and it cannot write to keycloak/quarkus.
+#
+# schedule + workflow_dispatch only (never pull_request), so no fork PR runs it.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: digest
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch and publish today's snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/digest/publish-raw.sh
+
+      - name: Prune old workflow runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run list --workflow digest.yml --json databaseId --jq '.[].databaseId' \
+            | tail -n +11 | while read -r id; do gh run delete "$id" || true; done

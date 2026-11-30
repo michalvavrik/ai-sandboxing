@@ -11,7 +11,7 @@
 #                                  (default: DEV_PI from config.local, else off)
 
 _dev_usage() {
-    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|.|<url>}"
+    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|news|.|<url>}"
     echo ""
     echo "  new <name>     Create and enter a new dev container"
     echo "  enter [name]   Enter an existing container (starts it if stopped)"
@@ -39,6 +39,7 @@ _dev_usage() {
     echo "  pull           Pull newer images and fetch project sources"
     echo "  sync           Pull images/sources + prune dead branches (host and automation fork)"
     echo "  install        Install prerequisites and configure"
+    echo "  news [sub]     Daily Keycloak/Quarkus digest (open|pull|status|setup; default open)"
     echo "  .              Create/enter container from current git project or study directory"
     echo "  . --loop[=profile]  Push the project into its container and run a review loop there"
     echo "  review [opts] [url|.|container-name|\"follow-up\"]  Headless agent review"
@@ -102,6 +103,9 @@ _dev_dispatch() {
             ;;
         list|pull|sync|install)
             "${_dev_dir}/dev-${_dev_cmd}.sh"
+            ;;
+        news)
+            "${_dev_dir}/dev-news.sh" "$@"
             ;;
         .)
             # `dev .` creates/enters the project's container. With review

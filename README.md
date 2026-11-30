@@ -609,6 +609,41 @@ Enter while working   steer the current task; Alt+Enter queues a follow-up; Esca
 Ctrl+D                exit (empty editor), or Ctrl+C twice
 ```
 
+## Daily digest
+
+`dev news` shows a daily digest of what changed in Keycloak and Quarkus. You no longer visit GitHub, the blogs, the release pages and the mailing lists yourself. It covers what you track. Keycloak cloud-native work, Quarkus security and OIDC, and a high-level view of everything else that merged.
+
+```
+dev news          # open the latest report in your browser (default)
+dev news pull     # fetch new data, summarize it, re-render (runs on login too)
+dev news status   # how fresh the local report is
+dev news setup    # (optional) pre-create the sandbox; pull creates it on demand
+```
+
+Day to day you run nothing. The login refresh does the work and you reload the pinned tab. The commands above are for the first look and for troubleshooting.
+
+The report is a static HTML file. `dev news` opens `file://.../index.html`. Keep it as a pinned browser tab and reload it. The newest day is shown. A menu at the top links to the last 15 days, so days you were away are just more entries to open. Each day covers only its own window, so nothing repeats. There is no "mark as read".
+
+**Two halves, so no credential is ever in CI.** A scheduled GitHub Actions workflow (`.github/workflows/digest.yml`) fetches only public data with the ephemeral `GITHUB_TOKEN` and commits a raw snapshot to the orphan `digest-data` branch. It uses no Anthropic key. A crafted issue or PR therefore cannot make a model leak a key into the public log or branch. The summarizing happens on your laptop, inside the `--pi` sandbox. On login `dev news pull` reads each new snapshot and asks Opus for the one-line gists and the overviews. The request goes over the proxy's `/pi-anthropic` route, so the API key is injected on the host and never enters the VM. Only the raw public data is published. The curated report stays local.
+
+**What it covers.**
+- Quarkus: merged security/OIDC/Keycloak PRs listed one by one. A short overview of everything else that merged. Open security/OIDC/Keycloak issues. New blog posts and releases.
+- Keycloak: open cloud-native PRs you have not reviewed or commented on. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
+
+Every item links to its source in a new tab.
+
+**Security of the summary.** The model has no tools and no secrets. It receives the snapshot as data, not instructions, and returns only text keyed by item id. `render.py` builds the HTML itself. It escapes every field, caps each line, and pairs each line with the trusted canonical URL by id. The model never supplies a link. Links are allowed only to github.com, quarkus.io, keycloak.org and groups.google.com, and a strict Content-Security-Policy is set. A prompt injection in a title can at worst place odd text in a bullet, already escaped and length-capped.
+
+**Setup.** Two one-time prerequisites, then it runs itself.
+1. `keys/claude-api-key` must be present, the same key pi uses. Summaries are billed per token. The daily volume is small.
+2. Enable the workflow. It runs on a daily schedule once it is on the default branch. Trigger it now with `gh workflow run digest.yml`.
+
+After that there is nothing to run. The login refresh (`dev-pull.service` runs `dev news pull`) downloads each new snapshot, creates the summarization sandbox the first time one is needed, summarizes the day inside it, and re-renders. The sandbox is a study container (no git, no GitHub, no auto-backup) created with `--pi`, so it reaches Opus only through the proxy and the key never enters the VM. `dev news setup` pre-creates it to avoid a slightly heavier first login, but it is optional.
+
+Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, and how many days to keep (15).
+
+**Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment.
+
 ## How it works
 
 ```

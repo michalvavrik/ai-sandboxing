@@ -90,3 +90,9 @@ if [[ -n "$_devpull_current_tf" ]]; then
         fi
     fi
 fi
+
+# ── Refresh the daily digest ──────────────────────────────────────────────────
+# Pull new public snapshots, summarize any new day in the sandbox, and re-render.
+# Best-effort: never let a digest hiccup fail the pull/sync (and login). Only
+# starts the sandbox VM when there is a new day to summarize.
+"${DEV_SCRIPTS_DIR}/dev-news.sh" pull || true

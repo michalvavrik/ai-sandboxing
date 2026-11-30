@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "me": "michalvavrik",
+  "clamp": 280,
+  "retention": 15,
+  "repos": {
+    "quarkus": "quarkusio/quarkus",
+    "keycloak": "keycloak/keycloak"
+  },
+  "allowed_hosts": [
+    "github.com",
+    "quarkus.io",
+    "keycloak.org",
+    "www.keycloak.org",
+    "groups.google.com"
+  ],
+  "security_labels": [
+    "area/security",
+    "area/oidc",
+    "area/oidc-interoperability",
+    "area/keycloak",
+    "area/keycloak-authorization",
+    "area/webauthn",
+    "triage/security",
+    "area/spiffe"
+  ],
+  "keywords": [
+    "security", "secure", "oidc", "oauth", "oauth2", "keycloak",
+    "auth", "authn", "authz", "authentication", "authorization",
+    "cve", "vulnerability", "tls", "mtls", "ssl", "token", "jwt", "jwks",
+    "saml", "credential", "credentials", "password", "secret", "certificate",
+    "x509", "pkce", "dpop", "cors", "csrf", "cookie", "session", "fapi"
+  ],
+  "keycloak_cloud_native_label": "team/cloud-native",
+  "feeds": {
+    "quarkus_blog": "https://quarkus.io/feed.xml",
+    "keycloak_blog": "https://www.keycloak.org/rss.xml"
+  }
+}

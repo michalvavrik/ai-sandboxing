@@ -27,6 +27,9 @@ readonly DEV_DISK_DIR="${HOME}/.local/share/dev-sandbox-disks"
 readonly DEV_STUDY_SAVE_DIR="${HOME}/.local/share/dev-sandbox-saved"
 # What `dev see` fetched from each study container, for review (see _dev_study_fetch).
 readonly DEV_STUDY_SEE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/dev-sandbox-see"
+# Local daily digest: raw/ mirrors the public digest-data branch, gist/ holds the
+# locally-summarized gists, html/ the rendered report (see scripts/dev-news.sh).
+readonly DEV_DIGEST_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/dev-sandbox-digest"
 readonly DEV_PROXY_BASE_PORT=9222
 # Base port + container slots (DEV_PROXY_PORTS in config.local; default 9 =
 # 8 containers). `dev install` rejects the whole range from the network — re-run
