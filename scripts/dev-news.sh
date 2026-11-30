@@ -2,7 +2,7 @@
 # `dev news` — the daily Keycloak/Quarkus digest, on the laptop.
 #
 #   dev news [open]  Open the latest rendered report in the browser.
-#   dev news pull    Fetch new public snapshots from the digest-data branch,
+#   dev news pull    Fetch new public snapshots (the digest workflow's artifacts),
 #                    summarize any not-yet-summarized day in the --pi sandbox
 #                    (Opus via the proxy's key route — the key never enters the
 #                    VM), and render the HTML. Run in the background on login by
@@ -22,7 +22,8 @@ readonly _DN_HTML="${DEV_DIGEST_DIR}/html"
 readonly _DN_CONFIG="${_DN_SCRIPTS}/sources.json"
 readonly _DN_PROMPT="${_DN_SCRIPTS}/prompt.txt"
 readonly _DN_CONTAINER="${DEV_DIGEST_CONTAINER:-digest}"
-readonly _DN_BRANCH="${DEV_DIGEST_DATA_BRANCH:-digest-data}"
+readonly _DN_ARTIFACT="${DEV_DIGEST_ARTIFACT:-digest-snapshot}"
+readonly _DN_RETENTION="$(jq -r '.retention // 15' "${_DN_SCRIPTS}/sources.json" 2>/dev/null || echo 15)"
 readonly _DN_MODEL="${DEV_DIGEST_MODEL:-claude-opus-5-5}"
 
 _dn_usage() {
@@ -94,8 +95,8 @@ _dn_status() {
     _dev_container_exists "$_DN_CONTAINER" || echo "No sandbox — 'dev news setup' enables AI summaries."
 }
 
-# Run a git command with retries (GitHub can be flaky / rate-limited).
-_dn_git_retry() {
+# Retry a (flaky) command up to 3 times with backoff; output suppressed.
+_dn_retry() {
     local i
     for i in 1 2 3; do
         "$@" >/dev/null 2>&1 && return 0
@@ -104,28 +105,49 @@ _dn_git_retry() {
     return 1
 }
 
-# Mirror the public digest-data branch into _DN_RAW (no auth needed; it is
-# public). On failure it keeps the snapshots already local, so the report still
-# shows the last data you had.
+# Retry a command, capturing and echoing its stdout on success (for lists).
+_dn_capture() {
+    local i out
+    for i in 1 2 3; do
+        if out="$("$@" 2>/dev/null)"; then printf '%s' "$out"; return 0; fi
+        (( i < 3 )) && sleep $(( i * 3 ))
+    done
+    return 1
+}
+
+# Repo slug (owner/name) from origin, for gh.
+_dn_repo() {
+    git -C "$DEV_BASE_DIR" remote get-url origin 2>/dev/null \
+        | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##'
+}
+
+# Download the newest snapshots (one per successful run) from the digest workflow's
+# Actions artifacts into _DN_RAW, then keep the newest _DN_RETENTION locally. No
+# branch is involved (the repo ruleset forbids pushing one), and the snapshots are
+# public data. Best-effort: the snapshots already local are kept on failure, so the
+# report still shows the last data you had.
 _dn_sync_raw() {
-    local url
-    url="$(git -C "$DEV_BASE_DIR" remote get-url origin 2>/dev/null)" || {
-        echo "warn: no origin remote to pull snapshots from" >&2
+    local repo ids id tmp
+    repo="$(_dn_repo)"
+    [[ -n "$repo" ]] || { echo "warn: no origin remote to find snapshots" >&2; return 0; }
+    mkdir -p "$_DN_RAW"
+    if ! ids="$(_dn_capture gh run list --repo "$repo" --workflow digest.yml --status success \
+            --limit "$_DN_RETENTION" --json databaseId --jq '.[].databaseId')"; then
+        echo "warn: could not list digest runs (keeping local snapshots)" >&2
         return 0
-    }
-    if [[ -d "${_DN_RAW}/.git" ]]; then
-        if _dn_git_retry git -C "$_DN_RAW" fetch --depth 1 origin "$_DN_BRANCH"; then
-            git -C "$_DN_RAW" reset -q --hard FETCH_HEAD >/dev/null 2>&1 || true
-        else
-            echo "warn: could not fetch ${_DN_BRANCH} after retries (keeping local snapshots)" >&2
-        fi
-    else
-        mkdir -p "$(dirname "$_DN_RAW")"
-        if ! _dn_git_retry git clone --depth 1 --branch "$_DN_BRANCH" --single-branch "$url" "$_DN_RAW"; then
-            echo "No ${_DN_BRANCH} branch yet, or fetch failed — has the digest workflow run?" >&2
-            mkdir -p "$_DN_RAW"
-        fi
     fi
+    [[ -n "$ids" ]] || { echo "No digest snapshots yet — has the workflow run?" >&2; return 0; }
+    tmp="$(mktemp -d)"
+    while read -r id; do
+        [[ -n "$id" ]] || continue
+        _dn_retry gh run download "$id" --repo "$repo" -n "$_DN_ARTIFACT" -D "${tmp}/${id}" \
+            || echo "warn: could not download snapshot from run ${id}" >&2
+    done <<< "$ids"
+    # Copy the raw-*.json files out (gh may nest them under the artifact name).
+    find "$tmp" -name 'raw-*.json' -exec cp -f {} "$_DN_RAW/" \; 2>/dev/null || true
+    rm -rf "$tmp"
+    # Keep only the newest _DN_RETENTION snapshots locally.
+    ls "$_DN_RAW"/raw-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
 }
 
 _dn_proxy_port() {

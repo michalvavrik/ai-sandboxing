@@ -1,10 +1,11 @@
 name: Daily Digest Data
 
-# Fetches the day's PUBLIC Keycloak/Quarkus activity and publishes a raw snapshot
-# to the orphan `digest-data` branch. No Anthropic key here — summarization runs
-# later on the laptop, in a sandbox, so no secret can leak into this public log or
-# the public branch even via a crafted issue/PR. Only the ephemeral, auto-masked
-# GITHUB_TOKEN is used, and it cannot write to keycloak/quarkus.
+# Fetches the day's PUBLIC Keycloak/Quarkus activity and uploads a raw snapshot as
+# a build artifact. No Anthropic key here — summarization runs later on the laptop,
+# in a sandbox, so no secret can leak into this public log even via a crafted
+# issue/PR. Only the ephemeral, auto-masked GITHUB_TOKEN is used. The snapshot is
+# an artifact rather than a branch, so the repo's branch ruleset is untouched; the
+# laptop downloads it with `gh run download`.
 #
 # schedule + workflow_dispatch only (never pull_request), so no fork PR runs it.
 
@@ -14,7 +15,8 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  contents: write
+  contents: read
+  actions: write
 
 concurrency:
   group: digest
@@ -26,14 +28,22 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch and publish today's snapshot
+      - name: Fetch today's snapshot
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: scripts/digest/publish-raw.sh
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/digest/ci-snapshot.sh out
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-snapshot
+          path: out/raw-*.json
+          retention-days: 20
+          if-no-files-found: error
 
       - name: Prune old workflow runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh run list --workflow digest.yml --json databaseId --jq '.[].databaseId' \
-            | tail -n +11 | while read -r id; do gh run delete "$id" || true; done
+            | tail -n +21 | while read -r id; do gh run delete "$id" || true; done
