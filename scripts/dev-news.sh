@@ -62,15 +62,17 @@ _dn_latest_date() {
 }
 
 _dn_status() {
-    local date today
+    local date cutoff
     date="$(_dn_latest_date)"
     if [[ -z "$date" ]]; then
         echo "No snapshots pulled yet. Run 'dev news pull'."
         return 0
     fi
-    today="$(date -u +%F)"
-    if [[ "$date" < "$today" ]]; then
-        echo "Newest snapshot:  ${date}  (STALE — older than today; fetch/workflow may be failing)"
+    # Snapshots are dated in UTC and the daily run is 06:00 UTC, so "yesterday" is
+    # normal for part of the day; flag stale only once 2+ days behind.
+    cutoff="$(date -u -d 'yesterday' +%F)"
+    if [[ "$date" < "$cutoff" ]]; then
+        echo "Newest snapshot:  ${date}  (STALE — 2+ days old; fetch/workflow may be failing)"
     else
         echo "Newest snapshot:  ${date}"
     fi

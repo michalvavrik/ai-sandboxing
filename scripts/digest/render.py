@@ -152,13 +152,17 @@ def _footer(raw, has_gist):
 
 
 def _stale_banner(date, today):
-    """A warning for the newest page when the feed stopped updating (the fetch or
-    the workflow is failing). This is the signal the reader actually sees."""
+    """A warning for the newest page when the feed has genuinely stopped updating.
+
+    Both dates are UTC (snapshots are dated with `date -u`). The daily run is at
+    06:00 UTC, so the newest snapshot is legitimately "yesterday" for part of each
+    day; only warn once it is 2+ days behind, which means a run was actually missed.
+    """
     try:
         days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(date)).days
     except ValueError:
         return ""
-    if days <= 0:
+    if days < 2:
         return ""
     unit = "day" if days == 1 else "days"
     return ('<div style="background:#b00020;color:#fff;padding:.6rem 1rem;'
@@ -190,7 +194,7 @@ def main(argv=None):
         return 1
 
     os.makedirs(args.out_dir, exist_ok=True)
-    today = dt.date.today().isoformat()
+    today = dt.datetime.now(dt.timezone.utc).date().isoformat()
     for date in dates:
         raw = _load(os.path.join(args.raw_dir, f"raw-{date}.json"))
         if not raw:
