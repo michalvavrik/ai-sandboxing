@@ -1160,6 +1160,11 @@ _dev_create_container() {
         ${DEV_BACKPORT_BRANCH:+--label="dev-backport-branch=${DEV_BACKPORT_BRANCH}"} \
         ${DEV_BACKPORT_TARGET:+--label="dev-backport-target=${DEV_BACKPORT_TARGET}"} \
         ${DEV_BACKPORT_ISSUE:+--label="dev-backport-issue=${DEV_BACKPORT_ISSUE}"} \
+        ${DEV_RESOLVE_PR:+--label="dev-resolve-pr=${DEV_RESOLVE_PR}"} \
+        ${DEV_RESOLVE_HEAD_REF:+--label="dev-resolve-head-ref=${DEV_RESOLVE_HEAD_REF}"} \
+        ${DEV_RESOLVE_HEAD_REPO:+--label="dev-resolve-head-repo=${DEV_RESOLVE_HEAD_REPO}"} \
+        ${DEV_RESOLVE_BASE_REF:+--label="dev-resolve-base-ref=${DEV_RESOLVE_BASE_REF}"} \
+        ${DEV_RESOLVE_MODE:+--label="dev-resolve-mode=${DEV_RESOLVE_MODE}"} \
         -e "PROXY_PORT=${_dev_port}" \
         -e "DEV_PI=${_dev_pi}" \
         "${_dev_auth_args[@]}" \
@@ -1181,6 +1186,14 @@ _dev_create_container() {
         ${DEV_BACKPORT_BRANCH:+-e "DEV_BACKPORT_BRANCH=${DEV_BACKPORT_BRANCH}"} \
         ${DEV_BACKPORT_TARGET:+-e "DEV_BACKPORT_TARGET=${DEV_BACKPORT_TARGET}"} \
         ${DEV_BACKPORT_ISSUE:+-e "DEV_BACKPORT_ISSUE=${DEV_BACKPORT_ISSUE}"} \
+        ${DEV_RESOLVE_PR:+-e "DEV_RESOLVE_PR=${DEV_RESOLVE_PR}"} \
+        ${DEV_RESOLVE_PR_URL:+-e "DEV_RESOLVE_PR_URL=${DEV_RESOLVE_PR_URL}"} \
+        ${DEV_RESOLVE_HEAD_REF:+-e "DEV_RESOLVE_HEAD_REF=${DEV_RESOLVE_HEAD_REF}"} \
+        ${DEV_RESOLVE_HEAD_REPO:+-e "DEV_RESOLVE_HEAD_REPO=${DEV_RESOLVE_HEAD_REPO}"} \
+        ${DEV_RESOLVE_BASE_REF:+-e "DEV_RESOLVE_BASE_REF=${DEV_RESOLVE_BASE_REF}"} \
+        ${DEV_RESOLVE_ISSUE_URL:+-e "DEV_RESOLVE_ISSUE_URL=${DEV_RESOLVE_ISSUE_URL}"} \
+        ${DEV_RESOLVE_CONTEXT:+-e "DEV_RESOLVE_CONTEXT=${DEV_RESOLVE_CONTEXT}"} \
+        ${DEV_RESOLVE_MODE:+-e "DEV_RESOLVE_MODE=${DEV_RESOLVE_MODE}"} \
         -p "127.0.0.1::2222" \
         "${_dev_volumes[@]}" \
         "${_dev_bob_secret[@]}" \

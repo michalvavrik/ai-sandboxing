@@ -667,6 +667,7 @@ Write for information density. Every sentence carries something the reader needs
 - .issue — issue details (\`gh issue view\` output), present when working on an issue
 - .base — the upstream commit the working branch is based on, present for a branch pushed from the host or fetched from a fork; the branch's changes are \`git diff \$(cat .base)\`
 - .backport — in a backport container, the original PR, its merged commit (also at refs/backport/source) and the target branch; port that commit onto this branch
+- .resolve — in a merge-conflict-resolution container, the PR, the base branch and the base_commit to rebase onto; resolve the conflicts as the resolve instructions describe
 ${_tpl_instructions}
 AGENTSMD
         runuser -u dev -- bash -c 'printf ".pr\n.issue\n.base\n.pnpm-store\n" >> /workspace/.git/info/exclude'
@@ -753,6 +754,60 @@ AGENTSMD
                     --jq '.commits[].sha' 2>/dev/null | tr '\n' ' ')"
             fi
         fi
+    fi
+
+    # Resolve (first run only): check out the PR head as the working branch so the
+    # agent can rebase it onto upstream. DEV_RESOLVE_* is set by dev-pr.sh. Local
+    # mode has no PR here — its branch came in through the branch-checkout block
+    # above (DEV_BRANCH_NAME); only the base fetch and .resolve below still apply.
+    if [ -n "${DEV_RESOLVE_PR:-}" ] && [ "$_ws_first_run" = true ]; then
+        [ -n "${_gh_auth_pid:-}" ] && wait "$_gh_auth_pid" 2>/dev/null || true
+        if [ -f /opt/project-src/.git/packed-refs ]; then
+            cp /opt/project-src/.git/packed-refs /workspace/.git/packed-refs 2>/dev/null || true
+        fi
+        echo "Resolve: checking out PR #${DEV_RESOLVE_PR}..."
+        if runuser -u dev -- bash -c \
+            "cd /workspace && gh pr checkout -f ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} && git checkout -q -B '${_target_branch}'"; then
+            _sanitize_workspace "$(runuser -u dev -- gh pr view "${DEV_RESOLVE_PR}" --repo "${DEV_TEMPLATE_KEY}" \
+                --json commits --jq '.commits[].oid' 2>/dev/null | tr '\n' ' ')"
+            runuser -u dev -- bash -c \
+                "gh pr view ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
+        else
+            echo "WARNING: could not check out PR #${DEV_RESOLVE_PR} for resolve" >&2
+        fi
+    fi
+
+    # Resolve setup (both modes, first run only): fetch the base branch the agent
+    # rebases onto, record base_commit, and write the .resolve context. Values are
+    # printed from the root shell (where DEV_RESOLVE_* live) and teed as dev, so
+    # free-text context cannot break the quoting.
+    if [ -n "${DEV_RESOLVE_MODE:-}" ] && [ "$_ws_first_run" = true ]; then
+        [ -n "${_gh_auth_pid:-}" ] && wait "$_gh_auth_pid" 2>/dev/null || true
+        _resolve_base_ref="${DEV_RESOLVE_BASE_REF:-}"
+        if [ -z "$_resolve_base_ref" ]; then
+            _resolve_base_ref=$(runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" \
+                --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null) || _resolve_base_ref="main"
+        fi
+        echo "Resolve: fetching upstream ${_resolve_base_ref}..."
+        _resolve_base_commit=""
+        if runuser -u dev -- git -C /workspace fetch --quiet upstream "$_resolve_base_ref" 2>/dev/null; then
+            _resolve_base_commit=$(runuser -u dev -- git -C /workspace rev-parse FETCH_HEAD 2>/dev/null) || _resolve_base_commit=""
+        fi
+        [ -n "$_resolve_base_commit" ] \
+            || echo "WARNING: could not fetch upstream ${_resolve_base_ref}; the agent must fetch the base itself" >&2
+        if [ -n "$_resolve_base_commit" ]; then
+            printf '%s\n' "$_resolve_base_commit" | runuser -u dev -- tee /workspace/.base >/dev/null || true
+        fi
+        if [ -n "${DEV_RESOLVE_ISSUE_URL:-}" ] && ! [ -f /workspace/.issue ]; then
+            runuser -u dev -- bash -c \
+                "gh issue view '${DEV_RESOLVE_ISSUE_URL##*/}' --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.issue" || true
+        fi
+        printf 'mode=%s\npr=%s\nhead_ref=%s\nhead_repo=%s\nbase_ref=%s\nbase_commit=%s\nissue=%s\ncontext=%s\n' \
+            "${DEV_RESOLVE_MODE}" "${DEV_RESOLVE_PR_URL:-}" "${DEV_RESOLVE_HEAD_REF:-}" "${DEV_RESOLVE_HEAD_REPO:-}" \
+            "${_resolve_base_ref}" "${_resolve_base_commit}" "${DEV_RESOLVE_ISSUE_URL:-}" "${DEV_RESOLVE_CONTEXT:-}" \
+            | runuser -u dev -- tee /workspace/.resolve >/dev/null || true
+        runuser -u dev -- bash -c \
+            "grep -qxF '.resolve' /workspace/.git/info/exclude 2>/dev/null || echo '.resolve' >> /workspace/.git/info/exclude" || true
     fi
 
     # Issue details (first run only)

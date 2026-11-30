@@ -220,13 +220,21 @@ The first time a container starts, before any code is written, the entrypoint fa
 
 ### `dev backport`
 
-`dev backport <pr-url> [-b <X.Y>]` ports a merged pull request to a maintenance branch. It reads the PR, picks the target branch, brings up a container checked out on that branch with the original change staged at `refs/backport/source`, then runs an agent that ports the change and judges whether every part of it still applies on the older branch. The agent writes a report you read after, and the container stays up for `dev enter`, a `dev review` follow-up, `dev see`, or `dev pr`.
+`dev backport <pr-url> [-b <X.Y>]` ports a merged pull request to a maintenance branch. It reads the PR, picks the target branch, brings up a container checked out on that branch with the original change staged at `refs/backport/source`, then runs an agent that ports the change and judges whether every part of it still applies on the older branch. The agent writes a report you read after, and the container stays up for `dev enter`, a `dev review` follow-up, `dev see`, or `dev pr open`.
 
 The target branch comes from `-b`, or from the backport labels when you omit it. Keycloak carries them on the PR's closing issue, Quarkus on the PR itself. When several labels match and you pass no `-b`, the command lists them and stops so you rerun it once per branch. Each run makes its own container, named `<repo>-pr-<n>-<X.Y>`, so one container maps to one branch and `dev see` and `dev show` stay simple. Per-project settings live in `configs/backport.conf`, one row per project, giving the label source, the label prefix, the branch template, and whether the PR body closes the issue.
 
-### `dev pr`
+### `dev pr open`
 
-`dev pr [name]` opens the pull request from a finished backport container. It runs only deterministic code on the host, never an agent. It fetches the container's ported change, builds one commit under your host git identity with no co-author and no other author, pushes it to your fork, and opens the PR against the maintenance branch. The title is `[<X.Y>] <original title>` and the body is `* backports: <pr-url>`, plus `* closes: <issue-url>` for Keycloak. The commit is diffed against the maintenance-branch base the agent worked from, so the PR shows exactly the backport.
+`dev pr open [name]` opens the pull request from a finished backport container. It runs only deterministic code on the host, never an agent. It fetches the container's ported change, builds one commit under your host git identity with no co-author and no other author, pushes it to your fork, and opens the PR against the maintenance branch. The title is `[<X.Y>] <original title>` and the body is `* backports: <pr-url>`, plus `* closes: <issue-url>` for Keycloak. The commit is diffed against the maintenance-branch base the agent worked from, so the PR shows exactly the backport.
+
+### `dev pr resolve` and `dev pr push`
+
+`dev pr resolve <pr-url | number | .>` resolves a pull request's merge conflicts. Mechanically clearing the conflict markers is not the goal. A container comes up on the PR's head branch, and an agent first works out what the PR does and which security property it touches, reads every upstream commit on the base branch since the PR forked for anything relevant (the same files, the same subsystem, or transitively related), and only then rebases the PR onto the latest base, resolving each conflict by intent. It never silently weakens a check, and it stops and asks when a resolution genuinely needs your call. It writes a report and prints a console summary of what it did and what to double-check, then the container stops with its session kept. A bare `number` and `<tab>` completion work in a project's source directory; `dev pr list` shows your open PRs there with a `⚠ conflicting` marker.
+
+`.` resolves the branch checked out in the current project directory instead of a PR. The issue number taken from the branch name gives the agent context; pass `--context "..."` when the branch has none. If an open PR already tracks the branch, `dev pr push` updates it; otherwise it force-pushes the branch to your fork.
+
+After you review the result — agree, or `dev enter` + `claude-resume` / a `dev review "..."` follow-up to adjust it — `dev pr push [name]` finalizes it on the host with no agent. It rebuilds the rebased commits under your own git identity with any `Co-authored-by` trailer stripped, restores the original commit messages so `Closes #123` still auto-closes the issue, and force-pushes to the PR's head branch on your fork (the `DEV_GHCR_USER` remote). Then it deletes the container, unless you pass `--keep`. It refuses a PR whose head is not your fork.
 
 ### `dev merge` and `dev squash`
 

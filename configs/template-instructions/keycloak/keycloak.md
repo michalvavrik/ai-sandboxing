@@ -1,0 +1,2 @@
+## Code formatting
+When you have changed code, run `mvn spotless:apply` from /workspace before running the tests or reporting the change as done — a change is not done until it is formatted. This only applies to code you changed: when you review, analyze or answer questions without changing files, do not run it and do not mention it. Mention it in a summary only if it actually reformatted something.

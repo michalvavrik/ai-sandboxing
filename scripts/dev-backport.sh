@@ -3,7 +3,7 @@
 # branch to backport a merged PR there. The target branch comes from -b, or from
 # the backport labels (keycloak: the PR's closing issue, quarkus: the PR) per
 # configs/backport.conf. Several matching labels with no -b is an error. The agent
-# ports and analyses the change inside the container; `dev pr` opens the backport PR.
+# ports and analyses the change inside the container; `dev pr open` opens the backport PR.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
 
@@ -161,4 +161,4 @@ echo "Then:"
 echo "  dev enter ${_devbp_name}    continue in the container"
 echo "  dev review \"...\"            ask the agent a follow-up"
 echo "  dev see ${_devbp_name}      fetch the result to the host"
-echo "  dev pr                      open the backport PR"
+echo "  dev pr open                 open the backport PR"

@@ -63,6 +63,34 @@ _comp_remote_paths() {
         "ls -dp ${_prefix}${_comp_cur}* 2>/dev/null" </dev/null | sed "s|^${_prefix}||"
 }
 
+# Open PRs you authored in the current project (dev pr resolve). Caches the gh
+# result ~60s so repeat tabs stay instant, and on the first (empty) tab prints
+# "number  title" to the tty as a hint — bash cannot show descriptions in the
+# candidates themselves, which are the bare numbers.
+_comp_pr_numbers() {
+    local _tkey _cache _dir _now _age
+    _tkey=$(_dev_detect_template_from_cwd 2>/dev/null) || return 0
+    [[ -n "$_tkey" ]] || return 0
+    _dir="${XDG_CACHE_HOME:-$HOME/.cache}/dev-sandbox-prlist"
+    _cache="${_dir}/${_tkey//\//_}"
+    mkdir -p "$_dir" 2>/dev/null
+    _now=$(date +%s)
+    _age=$(( _now - $(stat -c %Y "$_cache" 2>/dev/null || echo 0) ))
+    if [[ ! -s "$_cache" ]] || (( _age > 60 )); then
+        if gh pr list --repo "$_tkey" --author "@me" --state open --limit 100 \
+                --json number,title --jq '.[] | "\(.number)\t\(.title)"' > "${_cache}.tmp" 2>/dev/null; then
+            mv -f "${_cache}.tmp" "$_cache"
+        else
+            rm -f "${_cache}.tmp"
+        fi
+    fi
+    [[ -s "$_cache" ]] || return 0
+    if [[ -z "$_comp_cur" && -w /dev/tty ]]; then
+        { printf '\n'; awk -F'\t' '{printf "  %-6s %s\n", $1, $2}' "$_cache"; } >/dev/tty 2>/dev/null || true
+    fi
+    awk -F'\t' '{print $1}' "$_cache"
+}
+
 # ── Option values ─────────────────────────────────────────────────────────────
 case "$_comp_cur" in
     --auth-method=*) _comp_values "--auth-method=" $_COMP_AUTH; exit 0 ;;
@@ -125,8 +153,24 @@ case "$_comp_cmd" in
     see)
         if $_comp_is_opt; then _comp_emit "-r" "--no-integrity"; else _comp_project_containers; fi
         ;;
-    show|pr)
+    show)
         $_comp_is_opt || _comp_project_containers
+        ;;
+    pr)
+        # Sub-subcommand = first non-option word after `pr`.
+        _comp_prsub=""
+        for (( _comp_j = _comp_cmd_idx + 1; _comp_j < _comp_cword; _comp_j++ )); do
+            if [[ "${_comp_words[_comp_j]}" != -* ]]; then _comp_prsub="${_comp_words[_comp_j]}"; break; fi
+        done
+        if [[ -z "$_comp_prsub" ]]; then
+            $_comp_is_opt || _comp_emit resolve push open list
+        else
+            case "$_comp_prsub" in
+                resolve) $_comp_is_opt || { _comp_emit "."; _comp_pr_numbers; } ;;
+                push)    if $_comp_is_opt; then _comp_emit "--keep"; else _comp_project_containers; fi ;;
+                open)    $_comp_is_opt || _comp_project_containers ;;
+            esac
+        fi
         ;;
     backport)
         $_comp_is_opt && _comp_emit "-b"

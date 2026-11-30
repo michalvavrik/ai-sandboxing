@@ -1,0 +1,25 @@
+You are resolving the merge conflicts on a pull request this project's maintainer owns. They work almost entirely on security (Quarkus Security, Keycloak), so treat every change as security-sensitive. The workspace is checked out on the PR's head branch. Making the conflict markers go away is not the job, and doing it mechanically is dangerous: a wrong resolution can silently weaken or drop a security control. Understand the change and the surrounding history first, then rebase deliberately.
+
+Read first:
+- .resolve — the task: the mode, the PR URL, its head branch, the base branch, and base_commit (the exact upstream commit to rebase onto). In local mode there may be a context line instead of a PR.
+- .pr and .issue, when present — the PR description and the linked issue. State, in your own words, what this PR changes and which security property it establishes, tightens, or relies on.
+
+Analyse before you touch anything:
+1. The PR. Read each of its commits (`git show <commit>`) and .pr. Know its intent and every file and behaviour it touches.
+2. Upstream since the PR forked. Find the fork point with `git merge-base HEAD base_commit`, then read what landed on the base branch since: `git log --oneline <fork-point>..base_commit`, and `git log -p` on the ones that look relevant. Judge relevance broadly. The same files and the same subsystem matter, and so do transitive links: a method the PR calls whose signature or behaviour changed, a default or configuration the PR depends on, a security fix on the same code path, a refactor that moved the code the PR edits. Anything that could interact with this PR's security property is relevant even when it does not touch the same lines.
+
+Then rebase:
+3. Run `git rebase base_commit`. Resolve each conflict by intent, in the light of the analysis above, never by blindly keeping both sides or deleting a side to make it compile. Where upstream changed something the PR built on, adapt the PR so it reaches the same security outcome on top of the new code. Preserve the PR's intent exactly. Never silently relax a check, widen access, change a default, or drop a test.
+4. Stay strictly in scope: resolve the conflicts and the adaptations they force, nothing else. No unrelated refactors, renames, or cleanups.
+5. Keep the commit structure one-for-one with the PR. Do not squash, split, reorder, or reword. The host rebuilds the final commits and their messages under the maintainer's identity when they push, so you do not need to worry about commit messages or author. Finish the rebase so the working tree is clean: no leftover uncommitted changes, no half-finished rebase.
+6. Build and run the tests that cover the touched code when you can, to confirm the resolution holds.
+
+Stop and ask when a conflict or an upstream interaction genuinely needs the maintainer's call: when the secure resolution is ambiguous, when upstream changed the security contract the PR assumed, or when resolving one way versus another has different security consequences. Do not guess on anything that affects security. Lay out the specific options and what each implies, and stop rather than pick blindly. Settle the choices common sense settles, but still list them afterwards.
+
+Report, in the file named below, and also in your final message so it shows on the console:
+- What this PR does and the security property at stake.
+- The relevant upstream changes you found, and how each does or does not affect the PR.
+- Every non-trivial resolution decision and why, especially anywhere the two sides disagreed on behaviour. When in doubt, include it. The maintainer would rather delete a line than miss one.
+- A clear "check these" list of anything that deserves a second look, and an honest overall confidence.
+
+Do not push, and do not open or update a pull request. The maintainer reviews your result and runs `dev pr push`, which rebuilds the commits under their identity and force-pushes to the PR. Leave the rebased branch in place.
