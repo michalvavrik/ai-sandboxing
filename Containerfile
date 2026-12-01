@@ -92,6 +92,10 @@ RUN mkdir -p /opt/pi && cd /opt/pi \
 # The regular (scrolling) terminal UI keeps the terminal's native scrollback,
 # like CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN does for Claude Code.
 COPY --chown=dev:dev configs/pi-settings.json /home/dev/.pi/agent/settings.json
+# Pre-trust the standard workspace dirs so pi does not prompt per container
+# (mirrors ~/.claude.json and .bob/trustedFolders.json). Without it pi asks once
+# per folder that ships .pi config or .agents/skills, such as Quarkus.
+COPY --chown=dev:dev configs/pi-trusted-folders.json /home/dev/.pi/agent/trust.json
 
 # ── SDKMAN + JDK 21 Temurin (installed as dev) ──────────────────────────────
 USER dev
@@ -110,7 +114,7 @@ RUN sed -i 's|export GPG_TTY=$(tty)|export GPG_TTY=$(tty 2>/dev/null)|' /etc/pro
 
 # ── Claude Code sandbox settings ─────────────────────────────────────────────
 COPY --chown=dev:dev configs/claude-settings.json /home/dev/.claude/settings.json
-RUN echo '{"hasCompletedOnboarding":true,"hasAcceptedTerms":true,"hasSeenTasksHint":true,"hasSeenAutoDefaultNotice":true,"hasSeenAutoDefaultNudge":true,"hasResetAutoModeOptInForDefaultOffer":true,"hasSeenAutoModeEntryWarning":true,"hasSeenAutoModeOutsideReadPrompt":true,"numStartups":1,"autoUpdates":false,"effortLevel":"max","projects":{"/workspace":{"allowedTools":[],"hasTrustDialogAccepted":true},"/opt/workspace/keycloak":{"allowedTools":[],"hasTrustDialogAccepted":true},"/opt/workspace/quarkus":{"allowedTools":[],"hasTrustDialogAccepted":true}}}' > /home/dev/.claude.json \
+RUN echo '{"hasCompletedOnboarding":true,"hasAcceptedTerms":true,"hasSeenTasksHint":true,"hasSeenAutoDefaultNotice":true,"hasSeenAutoDefaultNudge":true,"hasResetAutoModeOptInForDefaultOffer":true,"hasSeenAutoModeEntryWarning":true,"hasSeenAutoModeOutsideReadPrompt":true,"numStartups":1,"autoUpdates":false,"effortLevel":"max","projects":{"/workspace":{"allowedTools":[],"hasTrustDialogAccepted":true},"/opt/workspace/keycloak":{"allowedTools":[],"hasTrustDialogAccepted":true},"/opt/workspace/quarkus":{"allowedTools":[],"hasTrustDialogAccepted":true},"/tmp/workspace":{"allowedTools":[],"hasTrustDialogAccepted":true}}}' > /home/dev/.claude.json \
     && chown dev:dev /home/dev/.claude.json
 
 # ── Antigravity CLI sandbox settings ─────────────────────────────────────────

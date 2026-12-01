@@ -1,0 +1,6 @@
+{
+  "/opt/workspace/keycloak": true,
+  "/opt/workspace/quarkus": true,
+  "/tmp/workspace": true,
+  "/workspace": true
+}
