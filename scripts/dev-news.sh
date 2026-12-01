@@ -26,20 +26,26 @@ readonly _DN_ARTIFACT="${DEV_DIGEST_ARTIFACT:-digest-snapshot}"
 readonly _DN_RETENTION="$(jq -r '.retention // 15' "${_DN_SCRIPTS}/sources.json" 2>/dev/null || echo 15)"
 readonly _DN_MODEL="${DEV_DIGEST_MODEL:-claude-opus-5-5}"
 
+# Zulip channel digest (entirely local — token stays on the host, never in CI).
+readonly _DN_ZULIPRC="${DEV_KEYS_DIR}/zuliprc"
+readonly _DN_ZULIP_CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/dev-sandbox/zulip-channels.json"
+readonly _DN_ZULIP_PROMPT="${_DN_SCRIPTS}/zulip-prompt.txt"
+readonly _DN_ZULIP_RAW="${DEV_DIGEST_DIR}/zulip/raw"
+readonly _DN_ZULIP_GIST="${DEV_DIGEST_DIR}/zulip/gist"
+readonly _DN_ZULIP_HTML="${DEV_DIGEST_DIR}/zulip/html"
+
 _dn_usage() {
-    echo "Usage: dev news {open|pull|status|setup}"
+    echo "Usage: dev news {open|pull|status|setup|zulip}"
     echo "  open    Open the latest report (default)"
     echo "  pull    Fetch new snapshots, summarize in the sandbox, render"
     echo "  status  Show report freshness"
     echo "  setup   (optional) pre-create the sandbox; pull creates it on demand"
+    echo "  zulip   Summarize unread Zulip channels and mark them read"
+    echo "          (dev news zulip [open|--dry-run]; --dry-run marks nothing)"
 }
 
-_dn_open() {
-    local file="${_DN_HTML}/index.html"
-    if [[ ! -f "$file" ]]; then
-        echo "No digest yet. Run 'dev news pull' (after the Actions snapshot exists)." >&2
-        return 1
-    fi
+_dn_browse() {
+    local file="$1"
     echo "Opening file://${file}"
     if command -v xdg-open >/dev/null 2>&1; then
         (xdg-open "$file" >/dev/null 2>&1 &)
@@ -48,6 +54,15 @@ _dn_open() {
     else
         echo "Open it in your browser: file://${file}"
     fi
+}
+
+_dn_open() {
+    local file="${_DN_HTML}/index.html"
+    if [[ ! -f "$file" ]]; then
+        echo "No digest yet. Run 'dev news pull' (after the Actions snapshot exists)." >&2
+        return 1
+    fi
+    _dn_browse "$file"
 }
 
 _dn_count() {
@@ -157,25 +172,33 @@ _dn_proxy_port() {
         | sed -n 's/^PROXY_PORT=//p'
 }
 
-# Summarize one day in the running sandbox. Returns 1 (caller renders from titles)
-# on any failure. PROXY_PORT is passed explicitly: an ssh command does not inherit
-# the container's podman env.
-_dn_summarize_day() {
-    local date="$1" raw="${_DN_RAW}/raw-${date}.json" port tmp="${_DN_GIST}/.gist-${date}.tmp"
+# Summarize one raw/model JSON in the running sandbox with the given prompt,
+# writing validated gist JSON to <gist-out>. Returns 1 on any failure (callers
+# then render without AI gists). PROXY_PORT is passed explicitly: an ssh command
+# does not inherit the container's podman env.
+_dn_summarize_in_sandbox() {
+    local src="$1" prompt="$2" gist_out="$3" port tmp="${gist_out}.tmp"
     port="$(_dn_proxy_port)"
     [[ -n "$port" ]] || { echo "warn: no PROXY_PORT for ${_DN_CONTAINER}" >&2; return 1; }
-    scp -q "$raw" "${_DN_CONTAINER}:/tmp/digest-raw.json" 2>/dev/null || return 1
-    scp -q "$_DN_PROMPT" "${_DN_CONTAINER}:/tmp/digest-prompt.txt" 2>/dev/null || return 1
+    scp -q "$src" "${_DN_CONTAINER}:/tmp/digest-raw.json" 2>/dev/null || return 1
+    scp -q "$prompt" "${_DN_CONTAINER}:/tmp/digest-prompt.txt" 2>/dev/null || return 1
     if ssh -q "$_DN_CONTAINER" \
             "PROXY_PORT='${port}' DIGEST_MODEL='${_DN_MODEL}' bash -s -- /tmp/digest-raw.json /tmp/digest-prompt.txt" \
             < "${_DN_SCRIPTS}/summarize-in-sandbox.sh" > "$tmp" 2>/dev/null \
         && [[ -s "$tmp" ]] \
         && python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$tmp" 2>/dev/null; then
-        mv "$tmp" "${_DN_GIST}/gist-${date}.json"
+        mv "$tmp" "$gist_out"
         return 0
     fi
     rm -f "$tmp"
     return 1
+}
+
+# Summarize one GitHub-digest day (caller renders from titles on failure).
+_dn_summarize_day() {
+    local date="$1"
+    _dn_summarize_in_sandbox "${_DN_RAW}/raw-${date}.json" "$_DN_PROMPT" \
+        "${_DN_GIST}/gist-${date}.json"
 }
 
 _dn_render() {
@@ -254,11 +277,90 @@ _dn_setup() {
         && echo "Sandbox ready. It is used automatically on the next login / 'dev news pull'."
 }
 
+_dn_zulip_open() {
+    local file="${_DN_ZULIP_HTML}/zulip-index.html"
+    if [[ ! -f "$file" ]]; then
+        echo "No Zulip digest yet. Run 'dev news zulip'." >&2
+        return 1
+    fi
+    _dn_browse "$file"
+}
+
+# Fetch unread Zulip messages (host-side, with the token in keys/zuliprc),
+# summarize the summary-mode channels in the sandbox, and render the local page.
+# zulip_fetch.py marks the fetched messages read unless --dry-run is given. The
+# token never enters the sandbox: only the model-input subset (summary channels)
+# is sent there, and topics-mode channels are excluded from it entirely.
+_dn_zulip() {
+    case "${1:-}" in
+        open) _dn_zulip_open; return $? ;;
+        --dry-run) : ;;
+        "") : ;;
+        *) echo "dev news zulip: unknown arg '$1' (use: open | --dry-run)" >&2; return 1 ;;
+    esac
+    local dry_run="${1:-}"
+
+    if [[ ! -s "$_DN_ZULIPRC" ]]; then
+        echo "dev news zulip: Zulip credentials not found at ${_DN_ZULIPRC}" >&2
+        return 1
+    fi
+    if [[ ! -f "$_DN_ZULIP_CONFIG" ]]; then
+        echo "dev news zulip: no channel config at ${_DN_ZULIP_CONFIG}" >&2
+        echo "  create it from ${_DN_SCRIPTS}/zulip-channels.example.json" >&2
+        return 1
+    fi
+
+    mkdir -p "$_DN_ZULIP_RAW" "$_DN_ZULIP_GIST" "$_DN_ZULIP_HTML"
+    local date raw model
+    date="$(date -u +%F)"
+    raw="${_DN_ZULIP_RAW}/zulip-${date}.json"
+    model="${_DN_ZULIP_RAW}/.zulip-model.json"   # transient model input, removed below
+    rm -f "$model"
+
+    local fetch_args=(--zuliprc "$_DN_ZULIPRC" --config "$_DN_ZULIP_CONFIG"
+                      --date "$date" --raw-out "$raw" --model-out "$model")
+    [[ "$dry_run" == "--dry-run" ]] && fetch_args+=(--dry-run)
+    if ! python3 -I "${_DN_SCRIPTS}/zulip_fetch.py" "${fetch_args[@]}"; then
+        echo "dev news zulip: fetch failed" >&2
+        rm -f "$model"
+        return 1
+    fi
+
+    # Summarize only when the model-input file has at least one channel with topics.
+    local has_content=0
+    [[ -f "$model" ]] && has_content="$(python3 -I -c 'import json, sys
+data = json.load(open(sys.argv[1]))
+print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$model" 2>/dev/null || echo 0)"
+    if [[ "$has_content" == "1" ]] && _dn_ensure_sandbox; then
+        if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER"; then
+            echo "Summarizing Zulip ${date}..."
+            _dn_summarize_in_sandbox "$model" "$_DN_ZULIP_PROMPT" \
+                "${_DN_ZULIP_GIST}/zulip-gist-${date}.json" \
+                || echo "warn: Zulip summarize failed — rendering topics only" >&2
+            _dev_stop_if_was_stopped "$_DN_CONTAINER" || true
+        else
+            echo "warn: could not start sandbox — rendering topics only" >&2
+        fi
+    fi
+    rm -f "$model"   # the content subset is transient; the raw snapshot is kept for render
+
+    python3 -I "${_DN_SCRIPTS}/zulip_render.py" --raw-dir "$_DN_ZULIP_RAW" \
+        --gist-dir "$_DN_ZULIP_GIST" --out-dir "$_DN_ZULIP_HTML" --retention "$_DN_RETENTION"
+
+    # Keep only the newest _DN_RETENTION snapshots and gists (the hidden model file
+    # is excluded by the zulip-*.json glob).
+    ls "$_DN_ZULIP_RAW"/zulip-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+    ls "$_DN_ZULIP_GIST"/zulip-gist-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+
+    _dn_zulip_open
+}
+
 case "${1:-open}" in
     open|"") _dn_open ;;
     pull) _dn_pull ;;
     status) _dn_status ;;
     setup) _dn_setup ;;
+    zulip) shift; _dn_zulip "$@" ;;
     help|-h|--help) _dn_usage ;;
     *) echo "dev news: unknown subcommand '$1'" >&2; _dn_usage >&2; exit 1 ;;
 esac

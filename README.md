@@ -631,6 +631,16 @@ Configuration lives in `scripts/digest/sources.json`. It holds the repositories,
 
 **Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment. PRs you opened yourself never appear there.
 
+### Zulip channels
+
+`dev news zulip` summarizes what you have not read in the Quarkus Zulip. It groups unread messages by topic within each channel, writes a one-line gist per topic with a deeplink to the thread, and marks those messages read so your unread count clears. Run `dev news zulip` to fetch, summarize, and open the page. Add `open` to just reopen the latest.
+
+**Setup.**
+1. `keys/zuliprc` must hold your Zulip API credentials (`[api]` with `email`, `key`, and `site`). `keys/` is gitignored.
+2. Copy `scripts/digest/zulip-channels.example.json` to `~/.config/dev-sandbox/zulip-channels.json` and list your channels. Find each channel's id and slug in its URL (`#narrow/channel/<id>-<name>`). Add private channels there only. That file is outside the repo.
+
+The report is a separate local page, `zulip-index.html`, with its own day menu. Snapshots and summaries stay under `~/.cache/dev-sandbox-digest/zulip/`, and the last 15 days are kept.
+
 ## How it works
 
 ```

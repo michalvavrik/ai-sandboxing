@@ -1,0 +1,23 @@
+{
+  "_comment": "Copy to ~/.config/dev-sandbox/zulip-channels.json and edit. That file is NOT in the repo. Find a channel's id and slug in its URL: #narrow/channel/<id>-<name>. mode: 'summary' sends message content to the model for a per-topic summary; 'topics' keeps content on your machine (topic names, counts, and deeplinks only). guidance tells the model what that channel needs.",
+  "schema": 1,
+  "max_messages_per_channel": 2000,
+  "channels": [
+    {
+      "id": 187030,
+      "slug": "187030-users",
+      "name": "users",
+      "visibility": "public",
+      "mode": "summary",
+      "guidance": "Public Quarkus user Q&A. Flag security/CVE items, breaking changes, and anything a Quarkus extension author or maintainer should know; be brief on routine support."
+    },
+    {
+      "id": 187038,
+      "slug": "187038-dev",
+      "name": "dev",
+      "visibility": "public",
+      "mode": "summary",
+      "guidance": "Quarkus core development. Flag API/SPI changes, build and release changes, security, and decisions relevant to extension authors and maintainers as well as discussion trends and important development efforts or events. If you are unable to decide what is important, include it."
+    }
+  ]
+}
