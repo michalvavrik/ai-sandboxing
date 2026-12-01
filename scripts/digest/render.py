@@ -24,8 +24,29 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import digest_lib as dl  # noqa: E402
+import zulip_render as zr  # noqa: E402
 
 _DATE_RE = re.compile(r"raw-(\d{4}-\d{2}-\d{2})\.json$")
+_ZULIP_DATE_RE = re.compile(r"zulip-(\d{4}-\d{2}-\d{2})\.json$")
+
+
+def _newest_zulip(raw_dir, gist_dir):
+    """Load the newest Zulip snapshot and its gist from the given dirs. Returns
+    (date, raw, gist) or (None, None, None) when there is no Zulip data."""
+    if not raw_dir:
+        return None, None, None
+    dates = sorted(
+        (m.group(1) for m in
+         (_ZULIP_DATE_RE.search(p) for p in glob.glob(os.path.join(raw_dir, "zulip-*.json")))
+         if m),
+        reverse=True,
+    )
+    if not dates:
+        return None, None, None
+    date = dates[0]
+    raw = _load(os.path.join(raw_dir, f"zulip-{date}.json"))
+    gist = _load(os.path.join(gist_dir, f"zulip-gist-{date}.json")) if gist_dir else None
+    return date, raw, gist
 
 
 def _load(path):
@@ -177,6 +198,8 @@ def main(argv=None):
     parser.add_argument("--gist-dir", required=True)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--zulip-raw-dir", default="")
+    parser.add_argument("--zulip-gist-dir", default="")
     args = parser.parse_args(argv)
 
     with open(args.config, encoding="utf-8") as handle:
@@ -189,39 +212,52 @@ def main(argv=None):
          if m),
         reverse=True,
     )[:retention]
-    if not dates:
-        print("render: no raw snapshots found", file=sys.stderr)
+
+    # The newest Zulip snapshot (if any) is appended to the newest page, so the
+    # report the reader opens ends with the current Zulip digest.
+    _, zraw, zgist = _newest_zulip(args.zulip_raw_dir, args.zulip_gist_dir)
+    zsection = zr.zulip_section_html(zraw, zgist, cfg) if zraw else ""
+
+    if not dates and not zsection:
+        print("render: no snapshots found", file=sys.stderr)
         return 1
+
+    # With no GitHub snapshot yet, still publish a page carrying the Zulip section.
+    pages = dates or [zraw["date"]]
+    newest = pages[0]
 
     os.makedirs(args.out_dir, exist_ok=True)
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
-    for date in dates:
+    for date in pages:
         raw = _load(os.path.join(args.raw_dir, f"raw-{date}.json"))
-        if not raw:
-            continue
-        gist = _load(os.path.join(args.gist_dir, f"gist-{date}.json"))
-        tree, items = build_sections(raw, gist, cfg)
-        body = dl.render_day_html(date, tree, items, dates, cfg)
-        body = body.replace("</body></html>", _footer(raw, gist is not None) + "\n</body></html>")
-        if date == dates[0]:
+        gist = _load(os.path.join(args.gist_dir, f"gist-{date}.json")) if raw else None
+        tree, items = build_sections(raw, gist, cfg) if raw else ({"sections": []}, {})
+        body = dl.render_day_html(date, tree, items, pages, cfg)
+        body = body.replace("</style>", zr.EXTRA_CSS + "</style>", 1)
+        tail = zsection if date == newest else ""
+        if raw:
+            tail += _footer(raw, gist is not None)
+        body = body.replace("</body></html>", tail + "\n</body></html>")
+        if date == newest and raw:
             banner = _stale_banner(date, today)
             if banner:
                 body = body.replace("<body>", "<body>\n" + banner, 1)
         with open(os.path.join(args.out_dir, f"day-{date}.html"), "w",
                   encoding="utf-8") as handle:
             handle.write(body)
-        if date == dates[0]:
+        if date == newest:
             with open(os.path.join(args.out_dir, "index.html"), "w",
                       encoding="utf-8") as handle:
                 handle.write(body)
 
     # Prune day files no longer in the retained window.
-    keep = {f"day-{d}.html" for d in dates} | {"index.html"}
+    keep = {f"day-{d}.html" for d in pages} | {"index.html"}
     for path in glob.glob(os.path.join(args.out_dir, "day-*.html")):
         if os.path.basename(path) not in keep:
             os.remove(path)
 
-    print(f"render: wrote {len(dates)} day(s), newest {dates[0]}")
+    print(f"render: wrote {len(pages)} day(s), newest {newest}"
+          + (" (+zulip)" if zsection else ""))
     return 0
 
 

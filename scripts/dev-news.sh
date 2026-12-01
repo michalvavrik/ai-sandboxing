@@ -32,7 +32,6 @@ readonly _DN_ZULIP_CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/dev-sandbox/zulip
 readonly _DN_ZULIP_PROMPT="${_DN_SCRIPTS}/zulip-prompt.txt"
 readonly _DN_ZULIP_RAW="${DEV_DIGEST_DIR}/zulip/raw"
 readonly _DN_ZULIP_GIST="${DEV_DIGEST_DIR}/zulip/gist"
-readonly _DN_ZULIP_HTML="${DEV_DIGEST_DIR}/zulip/html"
 
 _dn_usage() {
     echo "Usage: dev news {open|pull|status|setup|zulip}"
@@ -177,7 +176,8 @@ _dn_proxy_port() {
 # then render without AI gists). PROXY_PORT is passed explicitly: an ssh command
 # does not inherit the container's podman env.
 _dn_summarize_in_sandbox() {
-    local src="$1" prompt="$2" gist_out="$3" port tmp="${gist_out}.tmp"
+    local src="$1" prompt="$2" gist_out="$3"
+    local port tmp="${gist_out}.tmp"
     port="$(_dn_proxy_port)"
     [[ -n "$port" ]] || { echo "warn: no PROXY_PORT for ${_DN_CONTAINER}" >&2; return 1; }
     scp -q "$src" "${_DN_CONTAINER}:/tmp/digest-raw.json" 2>/dev/null || return 1
@@ -203,7 +203,8 @@ _dn_summarize_day() {
 
 _dn_render() {
     python3 -I "${_DN_SCRIPTS}/render.py" --raw-dir "$_DN_RAW" --gist-dir "$_DN_GIST" \
-        --out-dir "$_DN_HTML" --config "$_DN_CONFIG"
+        --out-dir "$_DN_HTML" --config "$_DN_CONFIG" \
+        --zulip-raw-dir "$_DN_ZULIP_RAW" --zulip-gist-dir "$_DN_ZULIP_GIST"
 }
 
 _dn_pull() {
@@ -277,14 +278,8 @@ _dn_setup() {
         && echo "Sandbox ready. It is used automatically on the next login / 'dev news pull'."
 }
 
-_dn_zulip_open() {
-    local file="${_DN_ZULIP_HTML}/zulip-index.html"
-    if [[ ! -f "$file" ]]; then
-        echo "No Zulip digest yet. Run 'dev news zulip'." >&2
-        return 1
-    fi
-    _dn_browse "$file"
-}
+# The Zulip section lives at the end of the main report, so open the combined index.
+_dn_zulip_open() { _dn_open; }
 
 # Fetch unread Zulip messages (host-side, with the token in keys/zuliprc),
 # summarize the summary-mode channels in the sandbox, and render the local page.
@@ -310,7 +305,7 @@ _dn_zulip() {
         return 1
     fi
 
-    mkdir -p "$_DN_ZULIP_RAW" "$_DN_ZULIP_GIST" "$_DN_ZULIP_HTML"
+    mkdir -p "$_DN_ZULIP_RAW" "$_DN_ZULIP_GIST"
     local date raw model
     date="$(date -u +%F)"
     raw="${_DN_ZULIP_RAW}/zulip-${date}.json"
@@ -344,8 +339,7 @@ print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$mod
     fi
     rm -f "$model"   # the content subset is transient; the raw snapshot is kept for render
 
-    python3 -I "${_DN_SCRIPTS}/zulip_render.py" --raw-dir "$_DN_ZULIP_RAW" \
-        --gist-dir "$_DN_ZULIP_GIST" --out-dir "$_DN_ZULIP_HTML" --retention "$_DN_RETENTION"
+    _dn_render   # rebuild the one combined report (GitHub digest + Zulip section)
 
     # Keep only the newest _DN_RETENTION snapshots and gists (the hidden model file
     # is excluded by the zulip-*.json glob).
