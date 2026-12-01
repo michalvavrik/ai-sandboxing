@@ -613,9 +613,11 @@ The report is a static HTML file. `dev news` opens `file://.../index.html`. Keep
 
 **What it covers.**
 - Quarkus: merged security/OIDC/Keycloak PRs listed one by one. A short overview of everything else that merged. Open security/OIDC/Keycloak issues. New blog posts and releases.
-- Keycloak: open cloud-native PRs you have not reviewed or commented on. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
+- Keycloak: open cloud-native PRs you have neither opened, reviewed, nor commented on. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
 
 Every item links to its source in a new tab.
+
+**It skips what you are already in.** Issues and PRs you are involved in never reach the report, because you are subscribed to them and GitHub already notifies you. The fetch drops anything GitHub counts under `involves:` for you (you are the author, an assignee, a commenter, or @-mentioned) and, for PRs, anything you reviewed (`reviewed-by:`). This happens at fetch time, so the model never even sees those items.
 
 **Security of the summary.** The model has no tools and no secrets. It receives the snapshot as data, not instructions, and returns only text keyed by item id. `render.py` builds the HTML itself. It escapes every field, caps each line, and pairs each line with the trusted canonical URL by id. The model never supplies a link. Links are allowed only to github.com, quarkus.io, keycloak.org and groups.google.com, and a strict Content-Security-Policy is set. A prompt injection in a title can at worst place odd text in a bullet, already escaped and length-capped.
 
@@ -627,7 +629,7 @@ After that there is nothing to run. The login refresh (`dev-pull.service` runs `
 
 Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, and how many days to keep (15).
 
-**Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment.
+**Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment. PRs you opened yourself never appear there.
 
 ## How it works
 

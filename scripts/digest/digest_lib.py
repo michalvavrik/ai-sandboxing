@@ -75,10 +75,15 @@ def keyword_hits(text: str, keywords: list[str]) -> list[str]:
     return hits
 
 
-def awaiting_you(review_authors: list[str], comment_authors: list[str], me: str) -> bool:
-    """True when `me` has neither reviewed nor commented (login compare is
-    case-insensitive). Used to flag Keycloak cloud-native PRs that need you."""
+def awaiting_you(review_authors: list[str], comment_authors: list[str],
+                 author: str, me: str) -> bool:
+    """True when a PR still needs your attention: `me` did not open it and has
+    neither reviewed nor commented (login compare is case-insensitive). Used to
+    flag Keycloak cloud-native PRs. Your own PRs and any you have already touched
+    are excluded, since you are already subscribed to those."""
     me_lower = (me or "").lower()
+    if me_lower and me_lower == (author or "").lower():
+        return False
     touched = {a.lower() for a in review_authors} | {a.lower() for a in comment_authors}
     return me_lower not in touched
 

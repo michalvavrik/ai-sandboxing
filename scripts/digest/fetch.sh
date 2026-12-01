@@ -39,6 +39,18 @@ CN_LABEL="$(jq -r '.keycloak_cloud_native_label' "$CONFIG")"
 Q_BLOG="$(jq -r '.feeds.quarkus_blog // empty' "$CONFIG")"
 K_BLOG="$(jq -r '.feeds.keycloak_blog // empty' "$CONFIG")"
 mapfile -t SEC_LABELS < <(jq -r '.security_labels[]' "$CONFIG")
+ME="$(jq -r '.me // empty' "$CONFIG")"
+
+# Items you are already involved in carry no news for you — you are subscribed to
+# them. involves: covers author, assignee, commenter and @-mention; reviewed-by:
+# adds a reviewer (issues cannot be reviewed, so only PR searches use it). gh reads
+# a leading "-" as a flag, so these negated qualifiers are passed after a "--".
+PR_EXCLUDE_SELF=()
+ISSUE_EXCLUDE_SELF=()
+if [[ -n "$ME" ]]; then
+    PR_EXCLUDE_SELF=("-involves:${ME}" "-reviewed-by:${ME}")
+    ISSUE_EXCLUDE_SELF=("-involves:${ME}")
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/digest-fetch.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -103,9 +115,11 @@ echo "fetch.sh: window ${SINCE} → ${DATE}"
 
 # ── Merged PRs (both projects) ────────────────────────────────────────────────
 _try "$WORK/quarkus.merged.json" \
-    gh search prs --repo "$Q_REPO" --merged "merged:>=${SINCE}" --limit 200 --json "$PR_FIELDS"
+    gh search prs --repo "$Q_REPO" --merged --limit 200 --json "$PR_FIELDS" \
+    -- "merged:>=${SINCE}" "${PR_EXCLUDE_SELF[@]}"
 _try "$WORK/keycloak.merged.json" \
-    gh search prs --repo "$K_REPO" --merged "merged:>=${SINCE}" --limit 200 --json "$PR_FIELDS"
+    gh search prs --repo "$K_REPO" --merged --limit 200 --json "$PR_FIELDS" \
+    -- "merged:>=${SINCE}" "${PR_EXCLUDE_SELF[@]}"
 
 # ── Open issues: OR over labels, deduped by number ────────────────────────────
 _issues_or() {
@@ -114,7 +128,8 @@ _issues_or() {
     : >"$acc"
     for lbl in "$@"; do
         if _fetch_json "$tmp" gh search issues --repo "$repo" --state open --label "$lbl" \
-                "updated:>=${SINCE}" --limit 60 --json "number,title,labels,url,author,createdAt"; then
+                --limit 60 --json "number,title,labels,url,author,createdAt" \
+                -- "updated:>=${SINCE}" "${ISSUE_EXCLUDE_SELF[@]}"; then
             cat "$tmp" >>"$acc"; printf '\n' >>"$acc"
         else
             echo "fetch.sh: issues label unavailable: ${lbl}" >&2

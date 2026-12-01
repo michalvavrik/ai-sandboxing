@@ -156,7 +156,9 @@ def main(argv=None):
     k_cn_open = _load_json(wp("keycloak.cloudnative_open.json")) or []
     k_awaiting = []
     for pr in k_cn_open:
-        if dl.awaiting_you(_logins(pr.get("reviews")), _logins(pr.get("comments")), me):
+        pr_author = (pr.get("author") or {}).get("login")
+        if dl.awaiting_you(_logins(pr.get("reviews")), _logins(pr.get("comments")),
+                           pr_author, me):
             item = dl.classify_pr(pr, "keycloak", cfg)
             k_awaiting.append(record(item))
     note("keycloak.cloud_native_open", os.path.exists(wp("keycloak.cloudnative_open.json")),
