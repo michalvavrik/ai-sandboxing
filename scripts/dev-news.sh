@@ -19,6 +19,7 @@ readonly _DN_SCRIPTS="${DEV_SCRIPTS_DIR}/digest"
 readonly _DN_RAW="${DEV_DIGEST_DIR}/raw"
 readonly _DN_GIST="${DEV_DIGEST_DIR}/gist"
 readonly _DN_HTML="${DEV_DIGEST_DIR}/html"
+readonly _DN_LOG="${DEV_DIGEST_DIR}/log"
 readonly _DN_CONFIG="${_DN_SCRIPTS}/sources.json"
 readonly _DN_PROMPT="${_DN_SCRIPTS}/prompt.txt"
 readonly _DN_CONTAINER="${DEV_DIGEST_CONTAINER:-digest}"
@@ -108,7 +109,9 @@ _dn_status() {
         "${_DN_RAW}/raw-${date}.json" 2>/dev/null || true)"
     [[ -n "$degraded" ]] && echo "Degraded sources: ${degraded} (in newest snapshot)"
 
-    _dev_container_exists "$_DN_CONTAINER" || echo "No sandbox — 'dev news setup' enables AI summaries."
+    if [[ ! -s "$DEV_PI_API_KEY_FILE" ]]; then
+        echo "AI summaries: off — no pi key at ${DEV_PI_API_KEY_FILE} (days render from titles)."
+    fi
 }
 
 # Retry a (flaky) command up to 3 times with backoff; output suppressed.
@@ -177,20 +180,37 @@ _dn_proxy_port() {
 # does not inherit the container's podman env.
 _dn_summarize_in_sandbox() {
     local src="$1" prompt="$2" gist_out="$3"
-    local port tmp="${gist_out}.tmp"
+    local tag port
+    tag="$(basename "${gist_out%.json}")"
+    # On failure keep the sandbox's stderr (.err) and the rejected reply (.bad.json)
+    # under _DN_LOG, one pair per day overwritten each attempt, so a silent failure
+    # can be diagnosed; both are removed once the day summarizes cleanly.
+    local tmp="${_DN_LOG}/${tag}.tmp.json" err="${_DN_LOG}/${tag}.err" bad="${_DN_LOG}/${tag}.bad.json"
+    mkdir -p "$_DN_LOG"
+    : > "$err"
     port="$(_dn_proxy_port)"
     [[ -n "$port" ]] || { echo "warn: no PROXY_PORT for ${_DN_CONTAINER}" >&2; return 1; }
-    scp -q "$src" "${_DN_CONTAINER}:/tmp/digest-raw.json" 2>/dev/null || return 1
-    scp -q "$prompt" "${_DN_CONTAINER}:/tmp/digest-prompt.txt" 2>/dev/null || return 1
+    if ! scp -q "$src" "${_DN_CONTAINER}:/tmp/digest-raw.json" 2>>"$err" \
+        || ! scp -q "$prompt" "${_DN_CONTAINER}:/tmp/digest-prompt.txt" 2>>"$err"; then
+        echo "warn: could not copy inputs to '${_DN_CONTAINER}' — see ${err}" >&2
+        return 1
+    fi
     if ssh -q "$_DN_CONTAINER" \
             "PROXY_PORT='${port}' DIGEST_MODEL='${_DN_MODEL}' bash -s -- /tmp/digest-raw.json /tmp/digest-prompt.txt" \
-            < "${_DN_SCRIPTS}/summarize-in-sandbox.sh" > "$tmp" 2>/dev/null \
+            < "${_DN_SCRIPTS}/summarize-in-sandbox.sh" > "$tmp" 2>>"$err" \
         && [[ -s "$tmp" ]] \
-        && python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$tmp" 2>/dev/null; then
-        mv "$tmp" "$gist_out"
+        && python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$tmp" 2>>"$err"; then
+        mv -f "$tmp" "$gist_out"
+        rm -f "$err" "$bad"
         return 0
     fi
-    rm -f "$tmp"
+    if [[ -s "$tmp" ]]; then
+        mv -f "$tmp" "$bad"
+        echo "warn: summarize failed for ${tag} — see ${err} and ${bad}" >&2
+    else
+        rm -f "$tmp"
+        echo "warn: summarize failed for ${tag} (no output) — see ${err}" >&2
+    fi
     return 1
 }
 
@@ -226,10 +246,10 @@ _dn_pull() {
                 _dn_summarize_day "$date" \
                     || echo "warn: summarize failed for ${date} — rendering it from titles" >&2
             done
-            _dev_stop_if_was_stopped "$_DN_CONTAINER" || true
         else
             echo "warn: could not start sandbox '${_DN_CONTAINER}' — rendering from titles" >&2
         fi
+        _dn_teardown_sandbox
     fi
 
     if find "$_DN_RAW" -maxdepth 1 -name 'raw-*.json' 2>/dev/null | grep -q .; then
@@ -255,7 +275,7 @@ _dn_ensure_sandbox() {
     [[ -f "${material}/README.md" ]] \
         || printf '%s\n' "Digest summarization sandbox — intentionally empty material." \
             > "${material}/README.md"
-    echo "Creating digest sandbox '${_DN_CONTAINER}' (one-time: study + --pi)..."
+    echo "Creating digest sandbox '${_DN_CONTAINER}' (study + --pi)..."
     local rc=0
     _dev_lock_shared
     DEV_PI_OVERRIDE=on _dev_create_container "$_DN_CONTAINER" "study/digest" || rc=$?
@@ -265,6 +285,17 @@ _dn_ensure_sandbox() {
         return 1
     fi
     return 0
+}
+
+# Remove the digest sandbox after a run. It is a disposable summarizer (one proxy
+# request), not a long-lived dev environment, so it should not linger between
+# logins. Its disk images under dev-sandbox-disks are host files that persist, so
+# the next run recreates the container from them; _dev_maybe_stop_proxy then drops
+# the proxy once no other dev container needs it.
+_dn_teardown_sandbox() {
+    _dev_container_exists "$_DN_CONTAINER" || return 0
+    podman rm -f "$_DN_CONTAINER" >/dev/null 2>&1 || true
+    _dev_maybe_stop_proxy "$_DN_CONTAINER" || true
 }
 
 # Optional: pre-create the sandbox so the first login does not pay for it. Not
@@ -332,10 +363,10 @@ print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$mod
             _dn_summarize_in_sandbox "$model" "$_DN_ZULIP_PROMPT" \
                 "${_DN_ZULIP_GIST}/zulip-gist-${date}.json" \
                 || echo "warn: Zulip summarize failed — rendering topics only" >&2
-            _dev_stop_if_was_stopped "$_DN_CONTAINER" || true
         else
             echo "warn: could not start sandbox — rendering topics only" >&2
         fi
+        _dn_teardown_sandbox
     fi
     rm -f "$model"   # the content subset is transient; the raw snapshot is kept for render
 

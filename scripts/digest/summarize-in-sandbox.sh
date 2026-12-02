@@ -55,6 +55,13 @@ _post() {
 
 resp="$(_post)" || exit 1
 
+# A truncated reply (hit max_tokens) is incomplete JSON and would fail the parse
+# below as a misleading "invalid JSON"; name the real cause instead.
+if [[ "$(printf '%s' "$resp" | jq -r '.stop_reason // empty')" == "max_tokens" ]]; then
+    echo "summarize: reply truncated at the ${MAXTOK}-token cap (stop_reason=max_tokens); raise DIGEST_MAX_TOKENS" >&2
+    exit 1
+fi
+
 text="$(printf '%s' "$resp" | jq -r '[.content[]? | select(.type == "text") | .text] | join("")')"
 if [[ -z "$text" ]]; then
     echo "summarize: empty model response: $(printf '%s' "$resp" | jq -c '{type, error, stop_reason}' 2>/dev/null)" >&2
