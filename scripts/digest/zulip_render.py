@@ -9,6 +9,7 @@ the result at the end of the newest day's page.
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
 import sys
 
@@ -22,6 +23,26 @@ EXTRA_CSS = ("\nh3 { font-size: .98rem; margin: 1.1rem 0 .3rem; }"
              "\n.meta { opacity: .6; font-size: 12px; }")
 _GIST_CLAMP = 400
 _OVERVIEW_CLAMP = 600
+
+
+def _stale_banner(zdate, today):
+    """Warn when the Zulip snapshot is a day or more behind today (both UTC).
+
+    `dev news zulip` is a separate manual command — it marks messages read, so it
+    is not auto-run — which lets this section silently lag the rest of the digest.
+    Returns "" when the snapshot is current or the date cannot be parsed.
+    """
+    try:
+        days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(zdate)).days
+    except (TypeError, ValueError):
+        return ""
+    if days < 1:
+        return ""
+    unit = "day" if days == 1 else "days"
+    return ('<div style="background:#b00020;color:#fff;padding:.6rem 1rem;'
+            'border-radius:.4rem;margin:.75rem 0;font-weight:600;">'
+            f'⚠ Zulip is {days} {unit} old (fetched {dl.html_escape(zdate)}). '
+            'Refresh: <code>dev news zulip</code> (fetches unread and marks it read).</div>')
 
 
 def zulip_section_html(zraw: dict, zgist: dict, config: dict) -> str:
@@ -42,6 +63,10 @@ def zulip_section_html(zraw: dict, zgist: dict, config: dict) -> str:
     esc = dl.html_escape
 
     out = ['<h2 id="zulip">Zulip</h2>']
+    banner = _stale_banner(zraw.get("date", ""),
+                           dt.datetime.now(dt.timezone.utc).date().isoformat())
+    if banner:
+        out.append(banner)
     if zraw.get("dry_run"):
         marked = "dry run — nothing marked read"
     else:
