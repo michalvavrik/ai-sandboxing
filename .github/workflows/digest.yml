@@ -11,7 +11,7 @@ name: Daily Digest Data
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '17 1 * * *'
   workflow_dispatch: {}
 
 permissions:

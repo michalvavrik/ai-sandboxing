@@ -13,7 +13,7 @@
 # Fetching the public data happens in GitHub Actions (scripts/digest, no secret);
 # only summarization + rendering run here, so nothing secret is ever in CI.
 set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/dev-common.sh"
 
 readonly _DN_SCRIPTS="${DEV_SCRIPTS_DIR}/digest"
 readonly _DN_RAW="${DEV_DIGEST_DIR}/raw"
@@ -83,11 +83,12 @@ _dn_status() {
         echo "No snapshots pulled yet. Run 'dev news pull'."
         return 0
     fi
-    # Snapshots are dated in UTC and the daily run is 06:00 UTC, so "yesterday" is
-    # normal for part of the day; flag stale only once 2+ days behind.
-    cutoff="$(date -u -d 'yesterday' +%F)"
+    # Snapshots are dated in UTC. With the daily run at 01:17 UTC, today's snapshot
+    # should exist before a CET morning, so flag as soon as the newest is not today.
+    cutoff="$(date -u +%F)"
     if [[ "$date" < "$cutoff" ]]; then
-        echo "Newest snapshot:  ${date}  (STALE — 2+ days old; fetch/workflow may be failing)"
+        echo "Newest snapshot:  ${date}  (STALE — not today's; the daily workflow may have been dropped)"
+        echo "  retry: dev news pull · check: gh run list --workflow digest.yml"
     else
         echo "Newest snapshot:  ${date}"
     fi
@@ -174,6 +175,35 @@ _dn_proxy_port() {
         | sed -n 's/^PROXY_PORT=//p'
 }
 
+# The guest->host passt path is flaky in the just-booted login window — the digest
+# is the only container that boots right after login, before passt has settled, so
+# an immediate summarize hits HTTP 000 even though the proxy is up on the host.
+# Poll from inside the sandbox until it can actually reach the proxy, or give up
+# after DEV_DIGEST_PROXY_WAIT_SECS. Returns 0 when reachable, 1 on timeout.
+_dn_wait_proxy_reachable() {
+    local container="$1" port="$2"
+    local deadline=$(( SECONDS + ${DEV_DIGEST_PROXY_WAIT_SECS:-240} )) code
+    while :; do
+        code="$(ssh -q "$container" \
+            "curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://host.internal:${port}/" \
+            2>/dev/null)" || code="000"
+        [[ -n "$code" && "$code" != "000" ]] && return 0
+        (( SECONDS >= deadline )) && return 1
+        sleep "${DEV_DIGEST_PROXY_POLL_SECS:-5}"
+    done
+}
+
+# Record a connectivity skip in each day's .err so the rendered degraded banner's
+# "what happened" pointer has content even though summarize was never attempted.
+_dn_note_unreachable() {
+    local date
+    mkdir -p "$_DN_LOG"
+    for date in "$@"; do
+        printf 'summarize skipped %s: the sandbox could not reach the host proxy (passt not ready in the post-login window).\nsee: journalctl --user -u dev-digest\n' \
+            "$(date -u +%FT%TZ)" > "${_DN_LOG}/gist-${date}.err"
+    done
+}
+
 # Summarize one raw/model JSON in the running sandbox with the given prompt,
 # writing validated gist JSON to <gist-out>. Returns 1 on any failure (callers
 # then render without AI gists). PROXY_PORT is passed explicitly: an ssh command
@@ -223,7 +253,7 @@ _dn_summarize_day() {
 
 _dn_render() {
     python3 -I "${_DN_SCRIPTS}/render.py" --raw-dir "$_DN_RAW" --gist-dir "$_DN_GIST" \
-        --out-dir "$_DN_HTML" --config "$_DN_CONFIG" \
+        --out-dir "$_DN_HTML" --config "$_DN_CONFIG" --log-dir "$_DN_LOG" \
         --zulip-raw-dir "$_DN_ZULIP_RAW" --zulip-gist-dir "$_DN_ZULIP_GIST"
 }
 
@@ -241,11 +271,17 @@ _dn_pull() {
 
     if (( ${#missing[@]} > 0 )) && _dn_ensure_sandbox; then
         if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER"; then
-            for date in "${missing[@]}"; do
-                echo "Summarizing ${date}..."
-                _dn_summarize_day "$date" \
-                    || echo "warn: summarize failed for ${date} — rendering it from titles" >&2
-            done
+            if _dn_wait_proxy_reachable "$_DN_CONTAINER" "$(_dn_proxy_port)"; then
+                for date in "${missing[@]}"; do
+                    echo "Summarizing ${date}..."
+                    _dn_summarize_day "$date" \
+                        || echo "warn: summarize failed for ${date} — rendering it from titles" >&2
+                done
+            else
+                echo "warn: sandbox '${_DN_CONTAINER}' cannot reach the proxy (passt not ready?) —" \
+                     "skipping AI summaries; days render from titles and retry next run." >&2
+                _dn_note_unreachable "${missing[@]}"
+            fi
         else
             echo "warn: could not start sandbox '${_DN_CONTAINER}' — rendering from titles" >&2
         fi
@@ -358,13 +394,14 @@ _dn_zulip() {
 data = json.load(open(sys.argv[1]))
 print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$model" 2>/dev/null || echo 0)"
     if [[ "$has_content" == "1" ]] && _dn_ensure_sandbox; then
-        if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER"; then
+        if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER" \
+            && _dn_wait_proxy_reachable "$_DN_CONTAINER" "$(_dn_proxy_port)"; then
             echo "Summarizing Zulip ${date}..."
             _dn_summarize_in_sandbox "$model" "$_DN_ZULIP_PROMPT" \
                 "${_DN_ZULIP_GIST}/zulip-gist-${date}.json" \
                 || echo "warn: Zulip summarize failed — rendering topics only" >&2
         else
-            echo "warn: could not start sandbox — rendering topics only" >&2
+            echo "warn: could not start sandbox or reach the proxy — rendering topics only" >&2
         fi
         _dn_teardown_sandbox
     fi
@@ -380,12 +417,15 @@ print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$mod
     _dn_zulip_open
 }
 
-case "${1:-open}" in
-    open|"") _dn_open ;;
-    pull) _dn_pull ;;
-    status) _dn_status ;;
-    setup) _dn_setup ;;
-    zulip) shift; _dn_zulip "$@" ;;
-    help|-h|--help) _dn_usage ;;
-    *) echo "dev news: unknown subcommand '$1'" >&2; _dn_usage >&2; exit 1 ;;
-esac
+# Dispatch only when executed directly; sourcing just defines the functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    case "${1:-open}" in
+        open|"") _dn_open ;;
+        pull) _dn_pull ;;
+        status) _dn_status ;;
+        setup) _dn_setup ;;
+        zulip) shift; _dn_zulip "$@" ;;
+        help|-h|--help) _dn_usage ;;
+        *) echo "dev news: unknown subcommand '$1'" >&2; _dn_usage >&2; exit 1 ;;
+    esac
+fi

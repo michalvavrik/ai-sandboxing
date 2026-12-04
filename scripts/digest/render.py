@@ -173,23 +173,40 @@ def _footer(raw, has_gist):
 
 
 def _stale_banner(date, today):
-    """A warning for the newest page when the feed has genuinely stopped updating.
+    """A warning for the newest page when the feed has stopped updating.
 
-    Both dates are UTC (snapshots are dated with `date -u`). The daily run is at
-    06:00 UTC, so the newest snapshot is legitimately "yesterday" for part of each
-    day; only warn once it is 2+ days behind, which means a run was actually missed.
+    Both dates are UTC (snapshots are dated with `date -u`). With the daily run at
+    01:17 UTC, today's snapshot should exist before a CET morning, so warn as soon
+    as the newest snapshot is not today's — a 1-day gap already means a run was
+    missed (GitHub drops scheduled runs) rather than being normal for the hour.
     """
     try:
         days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(date)).days
     except ValueError:
         return ""
-    if days < 2:
+    if days < 1:
         return ""
     unit = "day" if days == 1 else "days"
     return ('<div style="background:#b00020;color:#fff;padding:.6rem 1rem;'
             'border-radius:.4rem;margin:.75rem 0;font-weight:600;">'
             f'⚠ Latest data is from {dl.html_escape(date)} ({days} {unit} old). '
-            'The daily fetch may be failing — check the digest workflow.</div>')
+            'The daily fetch may be failing. Retry: <code>dev news pull</code>; if '
+            'still stale, the daily workflow may have been dropped — check '
+            '<code>gh run list --workflow digest.yml</code>.</div>')
+
+
+def _degraded_banner(date, log_dir):
+    """A per-day warning that the day rendered from titles only because the sandbox
+    could not reach the host proxy (passt not ready in the just-booted login
+    window). Says how to retry and where to look, so the failure is never silent."""
+    err = os.path.join(log_dir or "", f"gist-{date}.err")
+    return ('<div style="background:#8a6d00;color:#fff;padding:.6rem 1rem;'
+            'border-radius:.4rem;margin:.75rem 0;font-weight:600;">'
+            f'⚠ AI summary unavailable for {dl.html_escape(date)} — the sandbox '
+            'could not reach the proxy (passt may not have been ready). '
+            'Retry now: <code>dev news pull</code>. What happened: '
+            f'<code>{dl.html_escape(err)}</code> and '
+            '<code>journalctl --user -u dev-digest</code>.</div>')
 
 
 def main(argv=None):
@@ -200,6 +217,7 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--zulip-raw-dir", default="")
     parser.add_argument("--zulip-gist-dir", default="")
+    parser.add_argument("--log-dir", default="")
     args = parser.parse_args(argv)
 
     with open(args.config, encoding="utf-8") as handle:
@@ -238,6 +256,9 @@ def main(argv=None):
         if raw:
             tail += _footer(raw, gist is not None)
         body = body.replace("</body></html>", tail + "\n</body></html>")
+        if raw and gist is None:
+            body = body.replace(
+                "<body>", "<body>\n" + _degraded_banner(date, args.log_dir), 1)
         if date == newest and raw:
             banner = _stale_banner(date, today)
             if banner:

@@ -78,8 +78,3 @@ if [[ -n "$_devpull_img_claude" && -n "$_devpull_latest_claude" && "$_devpull_im
     echo "NOTE: image has Claude Code ${_devpull_img_claude}, newest release is ${_devpull_latest_claude} (image rebuilds every 3 days; inside a container: claude install latest)"
 fi
 
-# ── Refresh the daily digest ──────────────────────────────────────────────────
-# Pull new public snapshots, summarize any new day in the sandbox, and re-render.
-# Best-effort: never let a digest hiccup fail the pull/sync (and login). Only
-# starts the sandbox VM when there is a new day to summarize.
-"${DEV_SCRIPTS_DIR}/dev-news.sh" pull || true

@@ -378,10 +378,39 @@ ExecStart=${_DEV_BASE_DIR}/scripts/dev-sync.sh
 WantedBy=default.target
 UNIT
 
+cat > "${_DEV_SERVICE_DIR}/dev-digest.service" <<UNIT
+[Unit]
+Description=Dev sandbox daily digest (fetch + summarize + render)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${_DEV_BASE_DIR}/scripts/dev-news.sh pull
+UNIT
+
+# Runs a couple of minutes after login, so the sandbox VM's guest->host (passt)
+# network has settled: the digest is the only container that boots right at login,
+# when passt is still unreliable. OnStartupSec is relative to the user manager
+# start (login). The pull also has an in-pipeline reachability gate as a backstop.
+cat > "${_DEV_SERVICE_DIR}/dev-digest.timer" <<UNIT
+[Unit]
+Description=Run the dev sandbox digest shortly after login
+
+[Timer]
+OnStartupSec=2min
+Unit=dev-digest.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 systemctl --user daemon-reload
 systemctl --user enable dev-pull.service
+systemctl --user enable dev-digest.timer
 echo "Enabled dev-pull.service (runs on graphical login — executes dev sync)."
-echo "Logs: journalctl --user -u dev-pull"
+echo "Enabled dev-digest.timer (runs the daily digest ~2 min after login)."
+echo "Logs: journalctl --user -u dev-pull ; journalctl --user -u dev-digest"
 
 echo ""
 echo "=== Setup complete ==="
