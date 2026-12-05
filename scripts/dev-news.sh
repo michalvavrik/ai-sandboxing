@@ -110,6 +110,23 @@ _dn_status() {
         "${_DN_RAW}/raw-${date}.json" 2>/dev/null || true)"
     [[ -n "$degraded" ]] && echo "Degraded sources: ${degraded} (in newest snapshot)"
 
+    # Zulip freshness (fetched locally on login; mirrors the GitHub lines above).
+    if [[ -d "$_DN_ZULIP_RAW" ]]; then
+        local zdate
+        zdate="$(find "$_DN_ZULIP_RAW" -maxdepth 1 -name 'zulip-*.json' 2>/dev/null \
+            | sed -E 's:.*/zulip-(.*)\.json:\1:' | sort | tail -1)"
+        if [[ -n "$zdate" ]]; then
+            if [[ "$zdate" < "$cutoff" ]]; then
+                echo "Newest Zulip:     ${zdate}  (STALE — not today's; the daily fetch may be failing)"
+            else
+                echo "Newest Zulip:     ${zdate}"
+            fi
+            local zpending
+            zpending="$(_dn_zulip_pending_days | tr '\n' ' ')"
+            [[ -n "${zpending// /}" ]] && echo "Zulip to summarize: ${zpending}(retried on next pull)"
+        fi
+    fi
+
     if [[ ! -s "$DEV_PI_API_KEY_FILE" ]]; then
         echo "AI summaries: off — no pi key at ${DEV_PI_API_KEY_FILE} (days render from titles)."
     fi
@@ -260,7 +277,9 @@ _dn_render() {
 _dn_pull() {
     mkdir -p "$_DN_RAW" "$_DN_GIST" "$_DN_HTML"
     _dn_sync_raw
+    _dn_zulip_refresh   # fetch today's Zulip once (no-op if already done today / unconfigured)
 
+    # GitHub days with a snapshot but no AI summary yet.
     local missing=() raw date
     shopt -s nullglob
     for raw in "${_DN_RAW}"/raw-*.json; do
@@ -268,8 +287,11 @@ _dn_pull() {
         [[ -f "${_DN_GIST}/gist-${date}.json" ]] || missing+=("$date")
     done
     shopt -u nullglob
+    # Zulip days with summary-mode content but no gist yet (new or a failed retry).
+    local zmissing=()
+    mapfile -t zmissing < <(_dn_zulip_pending_days)
 
-    if (( ${#missing[@]} > 0 )) && _dn_ensure_sandbox; then
+    if (( ${#missing[@]} + ${#zmissing[@]} > 0 )) && _dn_ensure_sandbox; then
         if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER"; then
             if _dn_wait_proxy_reachable "$_DN_CONTAINER" "$(_dn_proxy_port)"; then
                 for date in "${missing[@]}"; do
@@ -277,19 +299,30 @@ _dn_pull() {
                     _dn_summarize_day "$date" \
                         || echo "warn: summarize failed for ${date} — rendering it from titles" >&2
                 done
+                (( ${#zmissing[@]} )) && _dn_zulip_summarize_days "${zmissing[@]}"
             else
                 echo "warn: sandbox '${_DN_CONTAINER}' cannot reach the proxy (passt not ready?) —" \
                      "skipping AI summaries; days render from titles and retry next run." >&2
-                _dn_note_unreachable "${missing[@]}"
+                (( ${#missing[@]} )) && _dn_note_unreachable "${missing[@]}"
+                (( ${#zmissing[@]} )) && _dn_zulip_note_reason \
+                    "Sandbox could not reach the host proxy (passt not ready); will retry next login." \
+                    "${zmissing[@]}"
             fi
         else
             echo "warn: could not start sandbox '${_DN_CONTAINER}' — rendering from titles" >&2
+            (( ${#zmissing[@]} )) && _dn_zulip_note_reason \
+                "Could not start the summary sandbox; will retry next login." "${zmissing[@]}"
         fi
         _dn_teardown_sandbox
+    elif (( ${#zmissing[@]} > 0 )) && [[ ! -s "$DEV_PI_API_KEY_FILE" ]]; then
+        _dn_zulip_note_reason "No pi API key configured; AI summary skipped until it is present." \
+            "${zmissing[@]}"
     fi
 
-    if find "$_DN_RAW" -maxdepth 1 -name 'raw-*.json' 2>/dev/null | grep -q .; then
+    if find "$_DN_RAW" -maxdepth 1 -name 'raw-*.json' 2>/dev/null | grep -q . \
+        || find "$_DN_ZULIP_RAW" -maxdepth 1 -name 'zulip-*.json' 2>/dev/null | grep -q .; then
         _dn_render
+        _dn_zulip_trim
     else
         echo "No snapshots to render yet."
     fi
@@ -345,22 +378,154 @@ _dn_setup() {
         && echo "Sandbox ready. It is used automatically on the next login / 'dev news pull'."
 }
 
-# The Zulip section lives at the end of the main report, so open the combined index.
+# The Zulip section lives at the end of each day's report, so open the combined index.
 _dn_zulip_open() { _dn_open; }
 
-# Fetch unread Zulip messages (host-side, with the token in keys/zuliprc),
-# summarize the summary-mode channels in the sandbox, and render the local page.
-# zulip_fetch.py marks the fetched messages read unless --dry-run is given. The
-# token never enters the sandbox: only the model-input subset (summary channels)
-# is sent there, and topics-mode channels are excluded from it entirely.
+# Fetch today's unread Zulip into a dated snapshot and mark it read — at most once
+# per UTC day, so the report is one-per-day (like the GitHub daily snapshot) and
+# safe to call on every login. Does not summarize, render, or open anything, and
+# returns 0 even when Zulip is unconfigured or the fetch fails, so it never breaks
+# the GitHub pull it runs beside. --dry-run previews without persisting or marking.
+_dn_zulip_refresh() {
+    local dry_run=""
+    if [[ "${1:-}" == "--dry-run" ]]; then dry_run="--dry-run"; fi
+    [[ -s "$_DN_ZULIPRC" && -f "$_DN_ZULIP_CONFIG" ]] || return 0
+
+    mkdir -p "$_DN_ZULIP_RAW" "$_DN_ZULIP_GIST"
+    local date raw model
+    date="$(date -u +%F)"
+    raw="${_DN_ZULIP_RAW}/zulip-${date}.json"
+
+    if [[ -n "$dry_run" ]]; then
+        # Preview only: fetch to throwaway files, mark nothing, leave today's real
+        # snapshot and the once-per-day guard untouched.
+        local tmp_raw tmp_model
+        tmp_raw="$(mktemp)"; tmp_model="$(mktemp)"
+        python3 -I "${_DN_SCRIPTS}/zulip_fetch.py" --zuliprc "$_DN_ZULIPRC" \
+            --config "$_DN_ZULIP_CONFIG" --date "$date" --raw-out "$tmp_raw" \
+            --model-out "$tmp_model" --dry-run \
+            || echo "dev news zulip: dry-run fetch failed" >&2
+        rm -f "$tmp_raw" "$tmp_model"
+        return 0
+    fi
+
+    if [[ -f "$raw" ]]; then return 0; fi   # once-per-day guard: today already captured
+
+    # zulip_fetch requires a model path; summarize re-derives from the raw, so the
+    # fetch-time model is discarded and today + retried days use one derivation path.
+    model="$(mktemp)"
+    if python3 -I "${_DN_SCRIPTS}/zulip_fetch.py" --zuliprc "$_DN_ZULIPRC" \
+            --config "$_DN_ZULIP_CONFIG" --date "$date" --raw-out "$raw" \
+            --model-out "$model"; then
+        rm -f "$model"
+    else
+        echo "warn: Zulip fetch failed — keeping the last snapshot" >&2
+        rm -f "$model"
+    fi
+    return 0
+}
+
+# Echo the dates of Zulip snapshots that have summary-mode content but no AI gist
+# yet — the (re)summarize set. Mirrors the GitHub missing-gist scan in _dn_pull; a
+# snapshot with only topics-mode channels needs no gist and is never listed.
+_dn_zulip_pending_days() {
+    local raw date
+    shopt -s nullglob
+    for raw in "${_DN_ZULIP_RAW}"/zulip-*.json; do
+        date="$(basename "$raw" .json)"; date="${date#zulip-}"
+        [[ -f "${_DN_ZULIP_GIST}/zulip-gist-${date}.json" ]] && continue
+        if [[ "$(python3 -I "${_DN_SCRIPTS}/zulip_model.py" --raw "$raw" 2>/dev/null)" == "1" ]]; then
+            echo "$date"
+        fi
+    done
+    shopt -u nullglob
+}
+
+# Record a one-line reason that a set of Zulip days could not be summarized, so the
+# rendered degraded banner can name it. Mirrors _dn_note_unreachable for GitHub.
+_dn_zulip_note_reason() {
+    local reason="$1"; shift
+    local date
+    mkdir -p "$_DN_LOG"
+    for date in "$@"; do
+        printf '%s\n' "$reason" > "${_DN_LOG}/zulip-gist-${date}.reason"
+    done
+}
+
+# Summarize one Zulip day from its stored raw (no re-fetch, no token): derive the
+# model-input subset with zulip_model.py, then summarize in the sandbox. On success
+# the day's .reason marker is cleared; on failure it is set so the page names why.
+# The caller must have ensured the sandbox is running and reachable.
+_dn_zulip_summarize_day() {
+    local date="$1"
+    local raw="${_DN_ZULIP_RAW}/zulip-${date}.json"
+    local gist="${_DN_ZULIP_GIST}/zulip-gist-${date}.json"
+    local reason="${_DN_LOG}/zulip-gist-${date}.reason"
+    local model; model="$(mktemp)"
+    if [[ "$(python3 -I "${_DN_SCRIPTS}/zulip_model.py" --raw "$raw" --out "$model" 2>/dev/null)" != "1" ]]; then
+        rm -f "$model"; return 0   # nothing summarizable (caller already filtered)
+    fi
+    mkdir -p "$_DN_LOG"
+    if _dn_summarize_in_sandbox "$model" "$_DN_ZULIP_PROMPT" "$gist"; then
+        rm -f "$model" "$reason"
+        return 0
+    fi
+    rm -f "$model"
+    printf 'Summarization failed; it will be retried on the next login.\n' > "$reason"
+    return 1
+}
+
+# Summarize each given Zulip day, warning (not failing) on a per-day error.
+_dn_zulip_summarize_days() {
+    local date
+    for date in "$@"; do
+        echo "Summarizing Zulip ${date}..."
+        _dn_zulip_summarize_day "$date" \
+            || echo "warn: Zulip summarize failed for ${date} — rendering topics only" >&2
+    done
+}
+
+# Keep only the newest _DN_RETENTION Zulip snapshots and gists (dated files only).
+_dn_zulip_trim() {
+    ls "$_DN_ZULIP_RAW"/zulip-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+    ls "$_DN_ZULIP_GIST"/zulip-gist-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+}
+
+# Summarize every Zulip day still missing its gist, booting the sandbox for the
+# duration and recording the reason when it or the proxy is unavailable. Used by the
+# manual command; the login pull folds the same days into its shared GitHub session.
+_dn_zulip_catch_up() {
+    local zmissing=()
+    mapfile -t zmissing < <(_dn_zulip_pending_days)
+    (( ${#zmissing[@]} > 0 )) || return 0
+    if _dn_ensure_sandbox; then
+        if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER" \
+            && _dn_wait_proxy_reachable "$_DN_CONTAINER" "$(_dn_proxy_port)"; then
+            _dn_zulip_summarize_days "${zmissing[@]}"
+        else
+            echo "warn: could not reach the proxy — rendering topics only" >&2
+            _dn_zulip_note_reason \
+                "Sandbox could not reach the host proxy (passt not ready); will retry next login." \
+                "${zmissing[@]}"
+        fi
+        _dn_teardown_sandbox
+    elif [[ ! -s "$DEV_PI_API_KEY_FILE" ]]; then
+        _dn_zulip_note_reason "No pi API key configured; AI summary skipped until it is present." \
+            "${zmissing[@]}"
+    fi
+}
+
+# Manual Zulip refresh: fetch today's unread once (host-side, token in keys/zuliprc),
+# summarize any day still missing its gist in the sandbox, render, and open. The auto
+# login pull does the same fetch + summarize; this forces it by hand. The token never
+# enters the sandbox: only the model-input subset (summary channels) is sent there,
+# and topics-mode channels are excluded entirely. --dry-run marks and persists nothing.
 _dn_zulip() {
     case "${1:-}" in
         open) _dn_zulip_open; return $? ;;
-        --dry-run) : ;;
-        "") : ;;
+        --dry-run|"") : ;;
         *) echo "dev news zulip: unknown arg '$1' (use: open | --dry-run)" >&2; return 1 ;;
     esac
-    local dry_run="${1:-}"
 
     if [[ ! -s "$_DN_ZULIPRC" ]]; then
         echo "dev news zulip: Zulip credentials not found at ${_DN_ZULIPRC}" >&2
@@ -372,48 +537,16 @@ _dn_zulip() {
         return 1
     fi
 
-    mkdir -p "$_DN_ZULIP_RAW" "$_DN_ZULIP_GIST"
-    local date raw model
-    date="$(date -u +%F)"
-    raw="${_DN_ZULIP_RAW}/zulip-${date}.json"
-    model="${_DN_ZULIP_RAW}/.zulip-model.json"   # transient model input, removed below
-    rm -f "$model"
-
-    local fetch_args=(--zuliprc "$_DN_ZULIPRC" --config "$_DN_ZULIP_CONFIG"
-                      --date "$date" --raw-out "$raw" --model-out "$model")
-    [[ "$dry_run" == "--dry-run" ]] && fetch_args+=(--dry-run)
-    if ! python3 -I "${_DN_SCRIPTS}/zulip_fetch.py" "${fetch_args[@]}"; then
-        echo "dev news zulip: fetch failed" >&2
-        rm -f "$model"
-        return 1
+    _dn_zulip_refresh "${1:-}"
+    if [[ "${1:-}" == "--dry-run" ]]; then
+        _dn_render
+        _dn_zulip_open
+        return 0
     fi
 
-    # Summarize only when the model-input file has at least one channel with topics.
-    local has_content=0
-    [[ -f "$model" ]] && has_content="$(python3 -I -c 'import json, sys
-data = json.load(open(sys.argv[1]))
-print(1 if any(c.get("topics") for c in data.get("channels", [])) else 0)' "$model" 2>/dev/null || echo 0)"
-    if [[ "$has_content" == "1" ]] && _dn_ensure_sandbox; then
-        if _dev_ensure_running "$_DN_CONTAINER" && _dev_container_running "$_DN_CONTAINER" \
-            && _dn_wait_proxy_reachable "$_DN_CONTAINER" "$(_dn_proxy_port)"; then
-            echo "Summarizing Zulip ${date}..."
-            _dn_summarize_in_sandbox "$model" "$_DN_ZULIP_PROMPT" \
-                "${_DN_ZULIP_GIST}/zulip-gist-${date}.json" \
-                || echo "warn: Zulip summarize failed — rendering topics only" >&2
-        else
-            echo "warn: could not start sandbox or reach the proxy — rendering topics only" >&2
-        fi
-        _dn_teardown_sandbox
-    fi
-    rm -f "$model"   # the content subset is transient; the raw snapshot is kept for render
-
-    _dn_render   # rebuild the one combined report (GitHub digest + Zulip section)
-
-    # Keep only the newest _DN_RETENTION snapshots and gists (the hidden model file
-    # is excluded by the zulip-*.json glob).
-    ls "$_DN_ZULIP_RAW"/zulip-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
-    ls "$_DN_ZULIP_GIST"/zulip-gist-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
-
+    _dn_zulip_catch_up
+    _dn_render   # rebuild the combined report (GitHub digest + each day's Zulip section)
+    _dn_zulip_trim
     _dn_zulip_open
 }
 

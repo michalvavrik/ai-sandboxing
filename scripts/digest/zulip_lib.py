@@ -187,3 +187,18 @@ def select_model_input(snapshot: dict) -> dict:
         })
     return {"schema": snapshot.get("schema", 1), "date": snapshot.get("date"),
             "channels": channels}
+
+
+def has_summary_content(snapshot: dict) -> bool:
+    """True when the snapshot has a summary-mode channel carrying at least one
+    topic, i.e. something select_model_input would forward to the model.
+
+    Topics-mode channels never produce an AI summary, so a snapshot with only
+    those (or none) returns False and legitimately needs no gist.
+    """
+    for channel in snapshot.get("channels", []):
+        if channel.get("mode") == "topics":
+            continue
+        if channel.get("topics"):
+            return True
+    return False

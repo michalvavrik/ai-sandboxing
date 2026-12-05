@@ -24,29 +24,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import digest_lib as dl  # noqa: E402
+import zulip_lib as zl  # noqa: E402
 import zulip_render as zr  # noqa: E402
 
 _DATE_RE = re.compile(r"raw-(\d{4}-\d{2}-\d{2})\.json$")
 _ZULIP_DATE_RE = re.compile(r"zulip-(\d{4}-\d{2}-\d{2})\.json$")
 
 
-def _newest_zulip(raw_dir, gist_dir):
-    """Load the newest Zulip snapshot and its gist from the given dirs. Returns
-    (date, raw, gist) or (None, None, None) when there is no Zulip data."""
-    if not raw_dir:
-        return None, None, None
-    dates = sorted(
-        (m.group(1) for m in
-         (_ZULIP_DATE_RE.search(p) for p in glob.glob(os.path.join(raw_dir, "zulip-*.json")))
-         if m),
-        reverse=True,
-    )
-    if not dates:
-        return None, None, None
-    date = dates[0]
-    raw = _load(os.path.join(raw_dir, f"zulip-{date}.json"))
-    gist = _load(os.path.join(gist_dir, f"zulip-gist-{date}.json")) if gist_dir else None
-    return date, raw, gist
+def _dates_in(dir_path, pattern, regex):
+    """All YYYY-MM-DD dates captured by `regex` among files matching `pattern`."""
+    if not dir_path:
+        return set()
+    return {m.group(1) for m in
+            (regex.search(p) for p in glob.glob(os.path.join(dir_path, pattern)))
+            if m}
 
 
 def _load(path):
@@ -224,25 +215,17 @@ def main(argv=None):
         cfg = json.load(handle)
     retention = cfg.get("retention", 15)
 
-    dates = sorted(
-        (m.group(1) for m in
-         (_DATE_RE.search(p) for p in glob.glob(os.path.join(args.raw_dir, "raw-*.json")))
-         if m),
-        reverse=True,
-    )[:retention]
+    github_dates = _dates_in(args.raw_dir, "raw-*.json", _DATE_RE)
+    zulip_dates = _dates_in(args.zulip_raw_dir, "zulip-*.json", _ZULIP_DATE_RE)
 
-    # The newest Zulip snapshot (if any) is appended to the newest page, so the
-    # report the reader opens ends with the current Zulip digest.
-    _, zraw, zgist = _newest_zulip(args.zulip_raw_dir, args.zulip_gist_dir)
-    zsection = zr.zulip_section_html(zraw, zgist, cfg) if zraw else ""
-
-    if not dates and not zsection:
+    # One page per day, newest first. A day may have a GitHub snapshot, a Zulip
+    # snapshot, or both; each half is capped to the same retention window.
+    pages = sorted(github_dates | zulip_dates, reverse=True)[:retention]
+    if not pages:
         print("render: no snapshots found", file=sys.stderr)
         return 1
-
-    # With no GitHub snapshot yet, still publish a page carrying the Zulip section.
-    pages = dates or [zraw["date"]]
     newest = pages[0]
+    newest_zulip = max(zulip_dates) if zulip_dates else None
 
     os.makedirs(args.out_dir, exist_ok=True)
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
@@ -252,17 +235,33 @@ def main(argv=None):
         tree, items = build_sections(raw, gist, cfg) if raw else ({"sections": []}, {})
         body = dl.render_day_html(date, tree, items, pages, cfg)
         body = body.replace("</style>", zr.EXTRA_CSS + "</style>", 1)
-        tail = zsection if date == newest else ""
+
+        # Each day carries its own Zulip snapshot (mirrors the GitHub half). A day
+        # with summary-mode content but no gist yet shows the degraded banner.
+        tail = ""
+        zraw = (_load(os.path.join(args.zulip_raw_dir, f"zulip-{date}.json"))
+                if args.zulip_raw_dir else None)
+        if zraw:
+            zgist = (_load(os.path.join(args.zulip_gist_dir, f"zulip-gist-{date}.json"))
+                     if args.zulip_gist_dir else None)
+            if zl.has_summary_content(zraw) and zgist is None:
+                tail += zr._zulip_degraded_banner(date, args.log_dir)
+            tail += zr.zulip_section_html(zraw, zgist, cfg)
         if raw:
             tail += _footer(raw, gist is not None)
         body = body.replace("</body></html>", tail + "\n</body></html>")
+
         if raw and gist is None:
             body = body.replace(
                 "<body>", "<body>\n" + _degraded_banner(date, args.log_dir), 1)
+        banners = ""
         if date == newest and raw:
-            banner = _stale_banner(date, today)
-            if banner:
-                body = body.replace("<body>", "<body>\n" + banner, 1)
+            banners += _stale_banner(date, today)
+        if date == newest and newest_zulip:
+            banners += zr._stale_banner(newest_zulip, today)
+        if banners:
+            body = body.replace("<body>", "<body>\n" + banners, 1)
+
         with open(os.path.join(args.out_dir, f"day-{date}.html"), "w",
                   encoding="utf-8") as handle:
             handle.write(body)
@@ -278,7 +277,7 @@ def main(argv=None):
             os.remove(path)
 
     print(f"render: wrote {len(pages)} day(s), newest {newest}"
-          + (" (+zulip)" if zsection else ""))
+          + (" (+zulip)" if zulip_dates else ""))
     return 0
 
 

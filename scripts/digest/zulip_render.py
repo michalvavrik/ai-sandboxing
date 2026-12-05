@@ -26,11 +26,11 @@ _OVERVIEW_CLAMP = 600
 
 
 def _stale_banner(zdate, today):
-    """Warn when the Zulip snapshot is a day or more behind today (both UTC).
+    """Warn when the newest Zulip snapshot is a day or more behind today (both UTC).
 
-    `dev news zulip` is a separate manual command — it marks messages read, so it
-    is not auto-run — which lets this section silently lag the rest of the digest.
-    Returns "" when the snapshot is current or the date cannot be parsed.
+    Zulip is fetched by `dev news pull` on login, so a gap means that fetch has been
+    failing while the rest of the page kept updating. Returns "" when current or the
+    date cannot be parsed. render.py places this on the newest page only.
     """
     try:
         days = (dt.date.fromisoformat(today) - dt.date.fromisoformat(zdate)).days
@@ -41,8 +41,32 @@ def _stale_banner(zdate, today):
     unit = "day" if days == 1 else "days"
     return ('<div style="background:#b00020;color:#fff;padding:.6rem 1rem;'
             'border-radius:.4rem;margin:.75rem 0;font-weight:600;">'
-            f'⚠ Zulip is {days} {unit} old (fetched {dl.html_escape(zdate)}). '
-            'Refresh: <code>dev news zulip</code> (fetches unread and marks it read).</div>')
+            f'⚠ Zulip is {days} {unit} old (fetched {dl.html_escape(zdate)}) — '
+            'the daily fetch may be failing. Retry: <code>dev news pull</code>; '
+            'what happened: <code>journalctl --user -u dev-digest</code>.</div>')
+
+
+def _zulip_degraded_banner(date, log_dir):
+    """Amber banner for a day whose Zulip AI summary is missing, naming why.
+
+    The specific reason is recorded at summarize time as the first line of the
+    day's .reason log file (proxy unreachable, no pi key, or a summarize error);
+    when absent the banner stays generic. Mirrors render.py's GitHub _degraded_banner
+    so the failure is never silent and the summary is retried on the next login.
+    """
+    reason = ""
+    try:
+        with open(os.path.join(log_dir or "", f"zulip-gist-{date}.reason"),
+                  encoding="utf-8") as handle:
+            reason = handle.readline().strip()
+    except OSError:
+        reason = ""
+    detail = f" {dl.html_escape(reason)}" if reason else ""
+    return ('<div style="background:#8a6d00;color:#fff;padding:.6rem 1rem;'
+            'border-radius:.4rem;margin:.75rem 0;font-weight:600;">'
+            f'⚠ Zulip AI summary unavailable for {dl.html_escape(date)}.{detail} '
+            'It will be retried on the next <code>dev news pull</code>; what happened: '
+            '<code>journalctl --user -u dev-digest</code>.</div>')
 
 
 def zulip_section_html(zraw: dict, zgist: dict, config: dict) -> str:
@@ -63,10 +87,6 @@ def zulip_section_html(zraw: dict, zgist: dict, config: dict) -> str:
     esc = dl.html_escape
 
     out = ['<h2 id="zulip">Zulip</h2>']
-    banner = _stale_banner(zraw.get("date", ""),
-                           dt.datetime.now(dt.timezone.utc).date().isoformat())
-    if banner:
-        out.append(banner)
     if zraw.get("dry_run"):
         marked = "dry run — nothing marked read"
     else:

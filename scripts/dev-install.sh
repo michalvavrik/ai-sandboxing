@@ -380,7 +380,7 @@ UNIT
 
 cat > "${_DEV_SERVICE_DIR}/dev-digest.service" <<UNIT
 [Unit]
-Description=Dev sandbox daily digest (fetch + summarize + render)
+Description=Dev sandbox daily digest — GitHub + Zulip (fetch + summarize + render)
 After=network-online.target
 Wants=network-online.target
 
@@ -409,7 +409,7 @@ systemctl --user daemon-reload
 systemctl --user enable dev-pull.service
 systemctl --user enable dev-digest.timer
 echo "Enabled dev-pull.service (runs on graphical login — executes dev sync)."
-echo "Enabled dev-digest.timer (runs the daily digest ~2 min after login)."
+echo "Enabled dev-digest.timer (runs the daily GitHub + Zulip digest ~2 min after login)."
 echo "Logs: journalctl --user -u dev-pull ; journalctl --user -u dev-digest"
 
 echo ""
