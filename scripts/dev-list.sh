@@ -25,7 +25,7 @@ while IFS='|' read -r _dev_name _dev_state _dev_status _dev_profiles _dev_ports;
         [[ "$_dev_ports" =~ :([0-9]+)-\>2222/tcp ]] && _dev_port="${BASH_REMATCH[1]}"
         _dev_backup_state "$_dev_name" "$_dev_port" > "${_dev_tmp}/${_dev_name}" &
     fi
-done < <(podman ps -a --filter="label=${DEV_LABEL}" --format '{{.Names}}|{{.State}}|{{.Status}}|{{index .Labels "dev-profiles"}}|{{.Ports}}')
+done < <(podman ps -a --filter="label=${DEV_LABEL}" --format '{{.Names}}|{{.State}}|{{.Status}}|{{.Label "dev-profiles"}}|{{.Ports}}')
 wait
 
 {
