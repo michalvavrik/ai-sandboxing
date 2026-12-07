@@ -386,6 +386,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# The pull may trigger a dropped digest.yml run and wait for it (plus the passt
+# reachability gate), so allow well beyond the systemd default; the waits are
+# themselves bounded (DEV_DIGEST_* budgets), and it stays a one-shot per login.
+TimeoutStartSec=1800
 ExecStart=${_DEV_BASE_DIR}/scripts/dev-news.sh pull
 UNIT
 

@@ -24,6 +24,7 @@ readonly _DN_CONFIG="${_DN_SCRIPTS}/sources.json"
 readonly _DN_PROMPT="${_DN_SCRIPTS}/prompt.txt"
 readonly _DN_CONTAINER="${DEV_DIGEST_CONTAINER:-digest}"
 readonly _DN_ARTIFACT="${DEV_DIGEST_ARTIFACT:-digest-snapshot}"
+readonly _DN_WORKFLOW="${DEV_DIGEST_WORKFLOW:-digest.yml}"
 readonly _DN_RETENTION="$(jq -r '.retention // 15' "${_DN_SCRIPTS}/sources.json" 2>/dev/null || echo 15)"
 readonly _DN_MODEL="${DEV_DIGEST_MODEL:-claude-opus-5-5}"
 
@@ -88,7 +89,7 @@ _dn_status() {
     cutoff="$(date -u +%F)"
     if [[ "$date" < "$cutoff" ]]; then
         echo "Newest snapshot:  ${date}  (STALE — not today's; the daily workflow may have been dropped)"
-        echo "  retry: dev news pull · check: gh run list --workflow digest.yml"
+        echo "  retry: dev news pull · check: gh run list --workflow ${_DN_WORKFLOW}"
     else
         echo "Newest snapshot:  ${date}"
     fi
@@ -158,6 +159,97 @@ _dn_repo() {
         | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##'
 }
 
+# Wait-budget tunables (seconds) for the auto-trigger below. Not readonly, so tests
+# can override them; mirrors DEV_DIGEST_PROXY_WAIT_SECS.
+#   DEV_DIGEST_DISPATCH_WAIT_SECS  wait for a dispatched run to finish (default 600)
+#   DEV_DIGEST_RUN_APPEAR_SECS     wait for the dispatched run to appear (default 120)
+#   DEV_DIGEST_RUN_POLL_SECS       poll interval while waiting (default 15)
+
+# Echo recent digest runs as a JSON array (status, conclusion, createdAt, event,
+# databaseId). Nonzero with no output when GitHub cannot be reached.
+_dn_run_snapshot() {
+    local repo="$1"
+    _dn_capture gh run list --repo "$repo" --workflow "$_DN_WORKFLOW" --limit 30 \
+        --json status,conclusion,createdAt,event,databaseId
+}
+
+# Wait (best-effort) for run <id> to finish, up to DEV_DIGEST_DISPATCH_WAIT_SECS.
+# Always returns 0: on timeout or a non-success conclusion it warns and lets the
+# caller render whatever snapshots exist. Transient `gh run view` errors are retried
+# until the deadline.
+_dn_wait_run() {
+    local repo="$1" id="$2" view
+    local deadline=$(( SECONDS + ${DEV_DIGEST_DISPATCH_WAIT_SECS:-600} ))
+    while (( SECONDS < deadline )); do
+        if view="$(_dn_capture gh run view "$id" --repo "$repo" \
+                --json status,conclusion --jq '.status + " " + (.conclusion // "")')"; then
+            if [[ "$view" == "completed "* ]]; then
+                [[ "$view" == "completed success" ]] \
+                    || echo "warn: digest run ${id} finished as '${view#completed }' — rendering what we have" >&2
+                return 0
+            fi
+        fi
+        sleep "${DEV_DIGEST_RUN_POLL_SECS:-15}"
+    done
+    echo "warn: digest run ${id} did not finish within ${DEV_DIGEST_DISPATCH_WAIT_SECS:-600}s — rendering what we have" >&2
+    return 0
+}
+
+# Self-heal a dropped scheduled run: if today's snapshot is missing, trigger the
+# workflow and wait for it, so the login pull recovers instead of leaving the GitHub
+# half stale. Best-effort and idempotent — never dispatches when a run already
+# succeeded today or one is in flight, never dispatches twice, and always returns 0
+# so the pull still downloads and renders. Needs the local gh to hold the 'workflow'
+# scope (Actions: write); without it the dispatch only warns.
+_dn_ensure_today_run() {
+    local repo="$1" today runs succeeded inflight before_max new_id deadline
+    today="$(date -u +%F)"
+    if ! runs="$(_dn_run_snapshot "$repo")"; then
+        echo "warn: could not list digest runs — skipping auto-trigger (keeping local snapshots)" >&2
+        return 0
+    fi
+
+    # Newest successful run is already today's (UTC) — nothing to trigger.
+    succeeded="$(jq -r --arg d "$today" \
+        'any(.[]?; .conclusion == "success" and .createdAt[0:10] == $d)' <<<"$runs")" || succeeded=""
+    [[ "$succeeded" == "true" ]] && return 0
+
+    # A run is already queued/running — wait for it instead of dispatching another.
+    inflight="$(jq -r '[.[]? | select(.status != "completed")] | max_by(.databaseId) | .databaseId // empty' \
+        <<<"$runs")" || inflight=""
+    if [[ -n "$inflight" ]]; then
+        echo "A digest run is already in progress (#${inflight}); waiting…"
+        _dn_wait_run "$repo" "$inflight"
+        return 0
+    fi
+
+    # No run today and none in flight → the scheduled run was dropped. Trigger once
+    # (not retried: a retry could create duplicate runs).
+    before_max="$(jq -r '[.[]?.databaseId] | max // 0' <<<"$runs")" || before_max=0
+    if ! gh workflow run "$_DN_WORKFLOW" --repo "$repo" >/dev/null 2>&1; then
+        echo "warn: could not dispatch the digest workflow (local gh may lack the 'workflow' scope / Actions: write) — rendering what we have" >&2
+        return 0
+    fi
+    echo "Today's digest run is missing (scheduled run dropped?) — triggered it; waiting…"
+
+    # gh does not return the new run id; find it by the id jump, scoped to dispatches.
+    deadline=$(( SECONDS + ${DEV_DIGEST_RUN_APPEAR_SECS:-120} ))
+    while (( SECONDS < deadline )); do
+        new_id="$(_dn_capture gh run list --repo "$repo" --workflow "$_DN_WORKFLOW" \
+            --event workflow_dispatch --limit 10 --json databaseId \
+            --jq "[.[]? | select(.databaseId > ${before_max})] | max_by(.databaseId) | .databaseId // empty")" \
+            || new_id=""
+        [[ -n "$new_id" ]] && break
+        sleep "${DEV_DIGEST_RUN_POLL_SECS:-15}"
+    done
+    if [[ -z "$new_id" ]]; then
+        echo "warn: the dispatched digest run did not appear within ${DEV_DIGEST_RUN_APPEAR_SECS:-120}s — rendering what we have" >&2
+        return 0
+    fi
+    _dn_wait_run "$repo" "$new_id"
+    return 0
+}
+
 # Download the newest snapshots (one per successful run) from the digest workflow's
 # Actions artifacts into _DN_RAW, then keep the newest _DN_RETENTION locally. No
 # branch is involved (the repo ruleset forbids pushing one), and the snapshots are
@@ -167,8 +259,11 @@ _dn_sync_raw() {
     local repo ids id tmp
     repo="$(_dn_repo)"
     [[ -n "$repo" ]] || { echo "warn: no origin remote to find snapshots" >&2; return 0; }
+    # Trigger today's run if the scheduled one was dropped, so a fresh snapshot exists
+    # to download below (best-effort; never blocks the download of what already ran).
+    _dn_ensure_today_run "$repo"
     mkdir -p "$_DN_RAW"
-    if ! ids="$(_dn_capture gh run list --repo "$repo" --workflow digest.yml --status success \
+    if ! ids="$(_dn_capture gh run list --repo "$repo" --workflow "$_DN_WORKFLOW" --status success \
             --limit "$_DN_RETENTION" --json databaseId --jq '.[].databaseId')"; then
         echo "warn: could not list digest runs (keeping local snapshots)" >&2
         return 0
@@ -183,8 +278,10 @@ _dn_sync_raw() {
     # Copy the raw-*.json files out (gh may nest them under the artifact name).
     find "$tmp" -name 'raw-*.json' -exec cp -f {} "$_DN_RAW/" \; 2>/dev/null || true
     rm -rf "$tmp"
-    # Keep only the newest _DN_RETENTION snapshots locally.
-    ls "$_DN_RAW"/raw-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+    # Keep only the newest _DN_RETENTION snapshots locally. `find` (not `ls`) so an
+    # empty dir is a clean no-op instead of a pipefail that aborts under `set -e`.
+    find "$_DN_RAW" -maxdepth 1 -name 'raw-*.json' 2>/dev/null \
+        | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
 }
 
 _dn_proxy_port() {
@@ -486,9 +583,13 @@ _dn_zulip_summarize_days() {
 }
 
 # Keep only the newest _DN_RETENTION Zulip snapshots and gists (dated files only).
+# `find` (not `ls`) so an empty dir is a clean no-op instead of a pipefail that
+# aborts the login pull under `set -e`.
 _dn_zulip_trim() {
-    ls "$_DN_ZULIP_RAW"/zulip-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
-    ls "$_DN_ZULIP_GIST"/zulip-gist-*.json 2>/dev/null | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+    find "$_DN_ZULIP_RAW" -maxdepth 1 -name 'zulip-*.json' 2>/dev/null \
+        | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
+    find "$_DN_ZULIP_GIST" -maxdepth 1 -name 'zulip-gist-*.json' 2>/dev/null \
+        | sort | head -n "-${_DN_RETENTION}" | xargs -r rm -f
 }
 
 # Summarize every Zulip day still missing its gist, booting the sandbox for the

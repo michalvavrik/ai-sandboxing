@@ -1215,11 +1215,14 @@ _DEV_WAS_STOPPED=false
 _dev_wait_ssh() {
     local _dev_name="$1"
     local _dev_max="${2:-120}"
-    local _dev_waited=0
-    while ! ssh -q -o ConnectTimeout=1 -o BatchMode=yes "$_dev_name" true &>/dev/null; do
-        (( _dev_waited >= _dev_max )) && return 1
+    # Bound each probe: ConnectTimeout caps only the TCP connect, so an ssh that
+    # wedges after connecting (e.g. a broken system krb5 config stalling GSSAPI)
+    # would otherwise never return and the cap below would never be reached.
+    local _dev_probe="${DEV_SSH_PROBE_TIMEOUT:-10}"
+    local _dev_deadline=$(( SECONDS + _dev_max ))
+    while ! timeout -k 1 "$_dev_probe" ssh -q -o ConnectTimeout=1 -o BatchMode=yes "$_dev_name" true &>/dev/null; do
+        (( SECONDS >= _dev_deadline )) && return 1
         sleep 2
-        _dev_waited=$(( _dev_waited + 2 ))
     done
 }
 

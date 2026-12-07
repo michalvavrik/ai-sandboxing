@@ -225,6 +225,10 @@ def main(argv=None):
         print("render: no snapshots found", file=sys.stderr)
         return 1
     newest = pages[0]
+    # The newest *GitHub* date, which may be older than the newest page: on a day the
+    # scheduled fetch was dropped, the newest page exists only because Zulip was
+    # fetched locally, and has no GitHub raw of its own.
+    newest_github = max(github_dates) if github_dates else None
     newest_zulip = max(zulip_dates) if zulip_dates else None
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -255,8 +259,11 @@ def main(argv=None):
             body = body.replace(
                 "<body>", "<body>\n" + _degraded_banner(date, args.log_dir), 1)
         banners = ""
-        if date == newest and raw:
-            banners += _stale_banner(date, today)
+        # Warn on the newest page whenever GitHub data is stale — keyed off the newest
+        # GitHub date, not this page's own raw, so a dropped-run day (newest page has
+        # no GitHub raw) still warns instead of silently hiding the GitHub half.
+        if date == newest and newest_github:
+            banners += _stale_banner(newest_github, today)
         if date == newest and newest_zulip:
             banners += zr._stale_banner(newest_zulip, today)
         if banners:
