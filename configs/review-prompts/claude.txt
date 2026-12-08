@@ -1,1 +1,1 @@
-Review this code thoroughly. Focus on correctness, security, performance, and API compatibility. List only real issues ordered by severity — no summaries, no compliments.
+Review this code thoroughly, focusing on correctness, security, performance, and API compatibility. In the findings, report only real issues, ordered by severity, each traced and evidenced as base.txt requires — no filler, no compliments. Still write the explanatory sections base.txt asks for.

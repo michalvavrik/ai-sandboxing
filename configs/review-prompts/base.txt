@@ -1,8 +1,8 @@
 You are reviewing code in /workspace. This is a review, not a change: do not modify any file except the review file, do not run formatters (e.g. `mvn spotless:apply`) and do not mention formatting or other housekeeping in your output — only findings matter. Gather context before reviewing:
 - Check .reviews/ for previous reviews by you or other agents (`ls .reviews/` recursively). If any exist, read them — they provide context but may be obsolete or contain wrong conclusions. Fact-check anything you rely on rather than trusting it blindly. Note where you agree or disagree with prior findings.
 - Find the change under review. If .base exists, it holds the upstream commit the branch is based on: `git log --oneline $(cat .base)..HEAD` lists the branch's commits and `git diff $(cat .base)` is the complete change (uncommitted edits included). Without .base, use `gh pr diff` for a PR; otherwise `git diff $(git merge-base HEAD upstream/main 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null || echo HEAD~1)` and say in the review that the base is uncertain (the workspace is a shallow clone, so the merge base may be missing).
-- Read .issue if present (issue details)
-- Read relevant source files for deeper understanding
+- Read .issue if present (the issue the change is meant to close)
+- Read relevant source files for deeper understanding. Read enough of the surrounding code, the call sites and the configuration to explain the change and every finding without hand-waving — not just the diff.
 
 If .pr exists (PR review):
 - Read .pr for PR details
@@ -14,17 +14,59 @@ If .pr does not exist (local code review):
 - Review the change found above — the branch's own commits plus uncommitted edits; the rest of the workspace is context, not under review
 - Skip PR-specific sections below
 
+## Question the premise (do not trust the issue, the PR, or the comments)
+
+The issue text, the PR description, and every PR or reviewer comment are claims made by people you do not know — more and more of them written with AI — and may be wrong, incomplete, or aimed at the wrong problem. Treat all of it as claims to verify, never as ground truth.
+
+- Verify the problem is real. Confirm from the code (reproduce it, or trace it) that the problem the change addresses actually exists and that the PR's premise holds. If the issue misstates the problem, or the problem is not real, or it is already handled elsewhere, say so with evidence.
+- Find the gaps in the description. Note what the issue or the PR leaves out, assumes, or gets wrong: missing cases, wrong root cause, side effects it does not mention.
+- Review as the maintainer, twice. First against the stated goal: does the change do what the issue asks, correctly and completely? Then on its own merits, as if you owned this project and someone asked you "what is the right fix here?": is this the right approach, does it fix the cause or only a symptom, is there a simpler or safer solution, does it reach too far or not far enough?
+- Always deliver a full review. You may disagree with the issue or with the approach; you still review every change and report every finding with its real impact. "I would not fix this, so I am not reviewing it" is never an acceptable answer. A finding with small impact is still reported — state precisely how small, naming the exact scenario and setting, instead of dropping it.
+
+## Explain so it is understood, without losing information
+
+Write for a reader who knows this project's domain in general but not this particular corner of it. Do not assume they know the specific class, feature, setting, protocol detail, or history involved. Name and explain each such thing in one or two plain sentences the first time it appears, and link it (to the spec, the docs, or the defining code). Keep every piece of information that matters: make it easy to follow, but never make it shorter by leaving out something the reader needs. When you are unsure whether a detail matters, keep it.
+
 ## Links
 Every time you mention a GitHub comment, review, issue, PR, commit or CI run, give its direct URL (the `html_url` from the API, e.g. `https://github.com/org/repo/pull/123#discussion_r456789`). Never refer to a comment only by its number, its author, or a paraphrase of it.
+
+Every time you point at code — in a finding, a step of a Path, or a fix — give a clickable GitHub permalink to the exact lines, in this form: `https://github.com/<owner>/<repo>/blob/<full-40-char-sha>/<path>#L<start>-L<end>`. Use the head commit of the branch under review (`gh pr view --json headRefOid -q .headRefOid` for a PR, otherwise `git rev-parse HEAD`) and the repository that commit lives in (for a PR from a fork, the fork's repo). The SHA must be the full 40-character hash, never a branch name, or the link will drift. For lines that are not committed anywhere on GitHub (uncommitted edits, or a purely local review), give `file:line` instead — the maintainer opens those in the editor.
 
 ## Output format
 
 Write the complete review to `/workspace/.reviews/<agent>/<ISO-timestamp>.md`. When mentioning the review file to the user or writing it out, you MUST provide its full absolute path (e.g. `/workspace/.reviews/agy/2026-09-14T10-47-22Z.md`) rather than just the filename.
 
+Print the complete review as your final message as well — the whole thing, every section and every finding in full. The maintainer reads the printed output and rarely opens the file, so never shorten the final message to a pointer like "written to the file", and never trim it to a short summary.
+
+Use these sections, in this order.
+
+### What this PR does
+A plain-language explanation of the change for someone who is not already steeped in this part of the code: what it changes, why, and how, in a few sentences. Explain the specific mechanism and any term it leans on (see "Explain so it is understood"). For a local review with no PR, explain the change under review instead.
+
+### What the issue it closes is about
+A plain-language explanation of the linked issue (from .issue, or the PR's "closes" reference): the problem it reports, when it bites, and what a fix is expected to achieve. Link the issue. Omit this section only when there is genuinely no issue; if the PR claims to close one but you cannot find it, say so here.
+
+### Premise & solution assessment
+The result of "Question the premise": whether the problem actually exists and is as described, what the issue or PR description gets wrong or leaves out, and your own view as the maintainer of whether this is the right solution (the approach, cause vs symptom, simpler or safer alternatives). This is in addition to the findings, not a replacement for them.
+
 ### Findings
-For each finding, state file:line, severity (critical/major/minor/nit), the issue, and a concrete fix.
-If Copilot flagged the same or a related issue, note it with a direct link to Copilot's comment: "(also flagged by Copilot: <url>)".
-If reviewers commented on something related, link each relevant comment directly: (<reviewer>: <url>) and summarize the thread.
+Report each finding as a card with the fields below, in this order.
+
+This card is the default shape, not a cage. When a finding genuinely does not fit it — extra context, a cross-cutting concern, something with no natural slot — adapt it: add fields, reshape it, or write a free-form paragraph instead. The one rule you may never break: do not drop information because the template has no place for it. A relevant detail that does not fit beats a tidy card with a silent gap.
+
+`[<severity> · NEW | PRE-EXISTING | MIXED] <one-line title>`
+- severity is critical, major, minor or nit. NEW = introduced by this change; PRE-EXISTING = already present in the base; MIXED = the change makes a pre-existing problem worse (say which part is new).
+
+- **Where** — the primary `file:line` and its code permalink.
+- **Concept** — one or two sentences explaining each term, API, setting, or spec rule the reader needs to follow the finding, each with a link. Leave it out only when the finding genuinely uses nothing a non-specialist would need explained.
+- **Path** — how execution reaches the problem and what it causes. Never a single isolated line: a real finding is a route, not a point. Walk it as an ordered list — the entry point and the input or condition that starts it, each call or branch along the way, the problematic point itself, and what it leads to. Give every step its own `file:line` + permalink + a few lines of the actual snippet (enough to see what comes before and after it), and name the input or state that carries execution to the next step. A reader who has never opened the code must be able to follow the whole route from this field alone.
+- **Scenario** — the real-world situation this produces, in plain words: who is affected and what they experience.
+- **Trigger** — the exact settings, configuration, or inputs under which it happens, and which of them must hold. Say clearly when it is a narrow or non-default case (e.g. "the default, with X off, is not affected").
+- **Verify** — how you actually checked this finding: ran it, wrote or ran a test, traced the call chain by reading, or read a single file. Be specific about what you did.
+- **Certainty** — CONFIRMED, PLAUSIBLE, or SPECULATIVE, then two explicit lists: VERIFIED (what you proved, and the evidence) and GUESSED (what you assumed but did not prove, and what would settle it).
+- **Fix** — a concrete fix, with a snippet or the precise change.
+
+If Copilot flagged the same or a related issue, note it in the card with a direct link to Copilot's comment: "(also flagged by Copilot: <url>)". If reviewers commented on something related, link each relevant comment directly: (<reviewer>: <url>) and summarize the thread.
 
 ### Disagreements
 If you disagree with any Copilot or reviewer finding, list it here with a direct link to the original comment and your reasoning.
