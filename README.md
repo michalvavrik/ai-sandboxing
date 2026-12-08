@@ -478,6 +478,22 @@ List entries: `bob`, `flash`, `pro`, `opus`, `fable`; `gemini` means `flash`, `c
 
 When a Gemini reviewer is in the loop and Antigravity is not signed in yet in the container, the sign-in (Google URL + code) is triggered before the loop starts, so you don't have to wait for Bob to finish and then paste a code; later runs reuse the token. A failing reviewer (e.g. no Bob credits) is reported and the loop continues with the next one; the summary at the end lists every review file. In `vertex` containers, `fable` is skipped unless `DEV_VERTEX_FABLE_MODEL` is set.
 
+### Live review document (`dev follow`)
+
+A review is a dozen-plus findings you discuss one at a time while the agent keeps rewriting the file as the discussion goes. `dev follow` gives that document its own terminal pane, so you stop scrolling the conversation back to re-read finding #7.
+
+```bash
+dev follow                      # the current container
+dev follow keycloak-pr-50801    # a named one
+dev follow --mirror-only        # keep a host .md fresh to open in your IDE instead
+```
+
+The review file lives inside the micro-VM (`/workspace/.reviews/<agent>/<timestamp>.md`), where `podman cp`/`exec` are unreliable, so `dev follow` streams it over SSH: a one-second loop in the container sends the newest review file — length-framed, and only when it changes — and the host writes it atomically to `${XDG_CACHE_HOME:-~/.cache}/dev-sandbox-review/<container>.md`. The connection reconnects on its own if the container restarts.
+
+By default, a small `curses` viewer renders that mirror and re-reads it on every change, keeping you anchored to the finding you are reading even when a revision resizes the findings above it. Keys: `j`/`k` or arrows scroll, space/`b` page, `n`/`p` jump between findings, `g`/`G` top/bottom, `/` search, `q` quit; the status bar shows `finding 3/15` and how long ago the document last changed. `--mirror-only` skips the viewer and only keeps the host file fresh, for opening on another screen in an IDE whose Markdown preview auto-reloads (IntelliJ does).
+
+Every line is sanitized before it reaches the screen (control and escape bytes, the terminal answerback/report class, and bidirectional-override "Trojan Source" characters are neutralized), nothing in the document is executed, and raw permalink URLs are left intact so the terminal keeps them clickable.
+
 ## MCP server proxy
 
 The host proxy can reverse-proxy MCP SSE servers running on the host into containers. Only whitelisted servers are proxied (see `MCP_WHITELIST` in `scripts/dev-proxy.py`). The entrypoint auto-discovers available servers and injects the `mcpServers` config into the container's Claude Code settings at startup.

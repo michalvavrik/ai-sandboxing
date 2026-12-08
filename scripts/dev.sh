@@ -11,7 +11,7 @@
 #                                  (default: DEV_PI from config.local, else off)
 
 _dev_usage() {
-    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|news|.|<url>}"
+    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|follow|news|.|<url>}"
     echo ""
     echo "  new <name>     Create and enter a new dev container"
     echo "  enter [name]   Enter an existing container (starts it if stopped)"
@@ -44,6 +44,8 @@ _dev_usage() {
     echo "  . --loop[=profile]  Push the project into its container and run a review loop there"
     echo "  review [opts] [url|.|container-name|\"follow-up\"]  Headless agent review"
     echo "                 (--agent=claude|bob|agy, --model=opus|fable|flash|pro, --loop[=normal|best|all|list])"
+    echo "  follow [name]  Live-view the container's review document in this terminal"
+    echo "                 (--mirror-only: keep a host .md fresh for your IDE instead)"
     echo "  <number>       Create/enter container for an issue of the current project"
     echo "  <github-url>   Create/enter container for a GitHub issue/PR"
     echo "  <github-url> --loop[=profile]  Set up the container and run a multi-model review loop"
@@ -83,7 +85,7 @@ _dev_dispatch() {
     local _dev_cmd="$1"
     shift
     case "$_dev_cmd" in
-        new|enter|recreate|delete|see|show|merge|cp|cpout|review|backport|pr)
+        new|enter|recreate|delete|see|show|merge|cp|cpout|review|follow|backport|pr)
             _dev_sub "dev-${_dev_cmd}.sh" "$@"
             ;;
         squash)
