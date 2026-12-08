@@ -14,6 +14,57 @@ _dev_step_header() {
     echo ""
 }
 
+# Keep the podman secret `bob-api-key` in sync with the key file. The secret is a
+# snapshot taken when it is created, so it does not follow later edits to the file;
+# this (re)creates it whenever the file's content differs, making key rotation just
+# "replace the file + re-run dev install". A `keyhash` label stores the sha256 of
+# the key (the fingerprint only, never the key) so the comparison needs no
+# privileged read of the stored secret.
+_dev_sync_bob_secret() {
+    local _dev_keyfile="$1"
+    local _dev_secret="bob-api-key"
+
+    if [[ ! -f "$_dev_keyfile" ]]; then
+        echo "Error: Bob key file not found: ${_dev_keyfile}" >&2
+        return 1
+    fi
+
+    local _dev_want_hash
+    _dev_want_hash=$(sudo cat "$_dev_keyfile" | sha256sum | cut -d' ' -f1)
+    if [[ -z "$_dev_want_hash" ]]; then
+        echo "Error: could not read Bob key file: ${_dev_keyfile}" >&2
+        return 1
+    fi
+
+    if podman secret inspect "$_dev_secret" &>/dev/null; then
+        local _dev_have_hash
+        _dev_have_hash=$(podman secret inspect "$_dev_secret" \
+            --format '{{if .Spec.Labels}}{{index .Spec.Labels "keyhash"}}{{end}}' 2>/dev/null) \
+            || _dev_have_hash=""
+        if [[ "$_dev_have_hash" == "$_dev_want_hash" ]]; then
+            echo "Podman secret '${_dev_secret}' already matches the key file."
+            return 0
+        fi
+        if [[ -n "$_dev_have_hash" ]]; then
+            echo "Key file changed — rotating podman secret '${_dev_secret}'."
+        else
+            echo "Refreshing podman secret '${_dev_secret}' from the key file."
+        fi
+        if ! podman secret rm "$_dev_secret" >/dev/null 2>&1; then
+            echo "Error: could not remove the old '${_dev_secret}' secret — a running container may still hold it." >&2
+            echo "       Stop or 'dev recreate' the containers using Bob, then re-run 'dev install'." >&2
+            return 1
+        fi
+    fi
+
+    if ! sudo cat "$_dev_keyfile" | podman secret create --label "keyhash=${_dev_want_hash}" "$_dev_secret" - >/dev/null; then
+        echo "Error: failed to create podman secret '${_dev_secret}'." >&2
+        return 1
+    fi
+    echo "Podman secret '${_dev_secret}' is up to date. New containers use it immediately; 'dev recreate' a running one to refresh it."
+    return 0
+}
+
 # --------------------------------------------------------------------------
 # Step 0: config.local validation
 # --------------------------------------------------------------------------
@@ -164,37 +215,32 @@ _dev_step_header 3 10 "Bob Shell API key"
 
 readonly _DEV_BOB_KEY_FILE="${_DEV_KEYS_DIR}/ibm_bob_shell_api.key"
 
-if podman secret inspect bob-api-key &>/dev/null; then
-    echo "Podman secret 'bob-api-key' already exists."
-    echo "To rotate: podman secret rm bob-api-key, replace ${_DEV_BOB_KEY_FILE}, re-run install."
-else
-    if [[ -f "$_DEV_BOB_KEY_FILE" ]]; then
-        echo "Found existing key file: ${_DEV_BOB_KEY_FILE}"
-    else
-        echo "Create a Bob Shell API key:"
-        echo ""
-        echo "  1. Go to: https://bob.ibm.com"
-        echo "  2. Open your subscription instance"
-        echo "  3. Create an API key with scope: Inference"
-        echo "  4. Copy the key value (you won't see it again)"
-        echo ""
-        read -rs -p "Paste the API key here: " _dev_bob_key
-        echo ""
+# Ensure the key file exists — prompt for the key only when it is missing.
+if [[ ! -f "$_DEV_BOB_KEY_FILE" ]]; then
+    echo "Create a Bob Shell API key:"
+    echo ""
+    echo "  1. Go to: https://bob.ibm.com"
+    echo "  2. Open your subscription instance"
+    echo "  3. Create an API key with scope: Inference"
+    echo "  4. Copy the key value (you won't see it again)"
+    echo ""
+    read -rs -p "Paste the API key here: " _dev_bob_key
+    echo ""
 
-        if [[ -z "$_dev_bob_key" ]]; then
-            echo "Error: empty key" >&2
-            exit 1
-        fi
-
-        echo "$_dev_bob_key" > "$_DEV_BOB_KEY_FILE"
-        sudo chown root:root "$_DEV_BOB_KEY_FILE"
-        sudo chmod 600 "$_DEV_BOB_KEY_FILE"
-        echo "Key saved to ${_DEV_BOB_KEY_FILE} (root-only)."
+    if [[ -z "$_dev_bob_key" ]]; then
+        echo "Error: empty key" >&2
+        exit 1
     fi
 
-    sudo cat "$_DEV_BOB_KEY_FILE" | podman secret create bob-api-key -
-    echo "Podman secret 'bob-api-key' created."
+    echo "$_dev_bob_key" > "$_DEV_BOB_KEY_FILE"
+    sudo chown root:root "$_DEV_BOB_KEY_FILE"
+    sudo chmod 600 "$_DEV_BOB_KEY_FILE"
+    echo "Key saved to ${_DEV_BOB_KEY_FILE} (root-only)."
 fi
+
+# (Re)create the podman secret from the file whenever they differ, so rotating a
+# key is just "replace ${_DEV_BOB_KEY_FILE} + re-run dev install".
+_dev_sync_bob_secret "$_DEV_BOB_KEY_FILE"
 
 # --------------------------------------------------------------------------
 # Step 4/10: System packages

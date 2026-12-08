@@ -531,7 +531,7 @@ Token expiry warnings appear automatically when using `dev` commands.
 
 The Bob API key is injected via `podman secret` (never as a volume mount). Handled automatically by `dev install`.
 
-To rotate: `podman secret rm bob-api-key`, replace `keys/ibm_bob_shell_api.key`, re-run `dev install`.
+To rotate: replace `keys/ibm_bob_shell_api.key` and re-run `dev install` — no manual `podman secret` commands. Install fingerprints the key with a `keyhash` label (the sha256 of the key, never the key itself) and recreates the secret whenever the file differs from it. New containers pick up the new key immediately; `dev recreate` a long-lived one to refresh it. If a running container still holds the old secret.
 
 ### Claude auth and models
 
