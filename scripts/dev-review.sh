@@ -6,7 +6,7 @@ _devreview_usage() {
     echo "Usage: dev review [options] [url|.|container-name|follow-up-text]"
     echo "       dev <github-url>|. --loop[=profile|list] [options]"
     echo ""
-    echo "Run a headless AI review in a dev container."
+    echo "Run a headless AI review in a dev container (multi-model loop by default)."
     echo ""
     echo "Modes:"
     echo "  dev review <url>                Set up container from GitHub URL and review"
@@ -15,19 +15,23 @@ _devreview_usage() {
     echo '  dev review "follow-up text"     Resume session with follow-up question'
     echo ""
     echo "Options:"
-    echo "  --agent=claude|bob|agy          Agent to use (default: claude; flash/pro/carbon imply agy)"
-    echo "  --model=opus|fable|flash|pro|carbon"
-    echo "                                  opus/fable for claude (latest of each family),"
-    echo "                                  flash/pro/carbon for agy (newest Gemini Hydrogen/"
-    echo "                                  Neon/Carbon, highest effort)"
-    echo "  --loop[=normal|best|all|list]   Several reviewers in sequence; each does its own"
-    echo "                                  review, then fact-checks the previous ones."
-    echo "                                    normal  ${DEV_LOOP_NORMAL:-bob,pro,opus}   (default)"
+    echo "  With no --loop=off and no --agent/--model, dev review runs the multi-model loop below."
+    echo "  --loop[=normal|best|all|list]   Multi-model loop (THE DEFAULT): several reviewers in"
+    echo "                                  sequence, each does its own review then fact-checks the"
+    echo "                                  previous ones. Name a profile or list to vary it."
+    echo "                                    normal  ${DEV_LOOP_NORMAL:-bob,pro,opus}   (used when you pass nothing)"
     echo "                                    best    ${DEV_LOOP_BEST:-opus,pro,fable}"
     echo "                                    all     ${DEV_LOOP_ALL:-bob,pro,opus,flash,carbon,fable}"
     echo "                                  list: comma-separated bob|flash|pro|carbon|opus|fable"
     echo "                                  (gemini = flash, claude = opus, profiles may be"
     echo "                                  mixed in, e.g. --loop=normal,fable)"
+    echo "  --loop=off                      Old single-agent review: one agent, no cross-checking"
+    echo "  --agent=claude|bob|agy          Single-agent review with this agent (implies --loop=off;"
+    echo "                                  default claude; flash/pro/carbon imply agy)"
+    echo "  --model=opus|fable|flash|pro|carbon"
+    echo "                                  Single-agent review with this model (implies --loop=off);"
+    echo "                                  opus/fable for claude, flash/pro/carbon for agy (newest"
+    echo "                                  Gemini Hydrogen/Neon/Carbon, highest effort)"
     echo '  --prompt "text"                 Replace agent-specific prompt (base kept); also --prompt="text"'
     echo '  --append-to-prompt "text"       Append to the prompt (reviews and follow-ups); also --append-to-prompt="text"'
     echo "  -h, --help                      Show this help"
@@ -141,6 +145,36 @@ _devreview_expand_loop() {
         printf '%s\t%s\n' "$_agent" "$_model"
     done
 }
+
+# Resolve the effective --loop spec. The multi-model loop is the default: nothing given
+# runs the "normal" profile, --loop=off (and naming a single --agent/--model) opts into a
+# one-agent review, and a follow-up question never loops. An explicit --loop value passes
+# through unchanged, so the --loop-with-"--agent/--model" conflict is still caught below
+# instead of being silently resolved away here.
+# Usage: _devreview_resolve_loop <loop-flag> <agent-set:true|false> <model> <is-followup:true|false>
+_devreview_resolve_loop() {
+    local _loop="$1" _agent_set="$2" _model="$3" _followup="$4"
+    if [[ "$_loop" == "off" ]]; then
+        echo ""
+    elif [[ -z "$_loop" && "$_followup" != "true" && "$_agent_set" != "true" && -z "$_model" ]]; then
+        echo "normal"
+    else
+        echo "$_loop"
+    fi
+}
+
+# Resolve the effective --loop before expanding it (see _devreview_resolve_loop). A
+# follow-up — anything that is not empty, a URL, "." or an existing container — must not
+# loop, so detect it here too (cheap and read-only) to keep failing fast on a bad --loop
+# spec before any container is set up. The mode block below re-derives the follow-up case.
+_devreview_is_followup=false
+if [[ -n "$_devreview_positional" && ! "$_devreview_positional" =~ ^https?:// \
+      && "$_devreview_positional" != "." ]] \
+   && ! _dev_container_exists "$_devreview_positional"; then
+    _devreview_is_followup=true
+fi
+_devreview_loop=$(_devreview_resolve_loop "$_devreview_loop" "$_devreview_agent_set" \
+    "$_devreview_model" "$_devreview_is_followup")
 
 _devreview_steps=()
 if [[ -n "$_devreview_loop" ]]; then

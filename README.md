@@ -109,9 +109,9 @@ dev cp --to /workspace f.patch # copy into a specific container directory
 dev cpout pom.xml          # copy from container (relative to /workspace)
 dev cpout /tmp/file.txt    # copy from container (absolute path)
 dev cpout --to ~/review src # copy from container into a specific host directory
-dev review fix-auth        # headless review (default: claude; --agent=claude|bob|agy, --model=opus|fable|flash|pro|carbon)
-dev review --loop          # multi-model review loop (normal = bob, pro, opus; also best, all, or a list)
-dev review . --loop=best   # push the current project's branch into its container first (like dev .), then loop
+dev review fix-auth        # headless review in a named container — multi-model loop by default
+dev review --loop=off      # old single-agent review (--agent=claude|bob|agy, --model=opus|fable|flash|pro|carbon)
+dev review . --loop=best   # push the current project's branch first (like dev .), then a chosen loop profile
 dev use fix-auth           # set current container without entering
 dev list                   # show all dev containers
 dev pull                   # pull newer images and fetch sources
@@ -403,10 +403,10 @@ dev merge notes/lecture-03.md   # also take a file that replaces one of yours (y
 
 ## Headless review
 
-Run an AI review without entering the container — output streams to your terminal:
+Run an AI review without entering the container — a multi-model loop by default, output streamed to your terminal:
 
 ```bash
-# Review a PR (sets up container like `dev <url>`, then runs agent)
+# Review a PR (sets up the container like `dev <url>`, then runs the multi-model loop)
 dev review https://github.com/keycloak/keycloak/pull/50801
 
 # Review local work: push the current project's branch into its container
@@ -420,10 +420,13 @@ dev review keycloak-pr-50801
 # Review the current container
 dev review
 
-# Follow-up question (continues the review session)
+# Follow-up question (continues the review session; never loops)
 dev review "what about thread safety in the token store?"
 
-# Use a different agent or model (default agent: claude with the container's default model)
+# Old single-agent review (one agent, no cross-checking) — opt out of the loop
+dev review --loop=off keycloak-pr-50801
+
+# A single agent or model (naming either implies --loop=off)
 dev review --agent=bob https://github.com/keycloak/keycloak/pull/50801
 dev review --model=fable keycloak-pr-50801          # claude, latest Fable
 dev review --model=pro keycloak-pr-50801            # agy (implied by flash/pro/carbon), newest Gemini Neon, highest effort
@@ -459,15 +462,15 @@ Agents are instructed (in the generated `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` 
 
 ### Review loop (`--loop`)
 
-`--loop` runs several reviewers one after another in the same container. Every reviewer first does its own independent review, then fact-checks each earlier review of the loop (CONFIRMED / REJECTED / UNVERIFIED per finding, with evidence) and writes both into `/workspace/.reviews/<agent>/<timestamp>-<model>.md`. The last reviewer therefore verifies everything before it. Every loop review — the file and the answer printed in the terminal — ends with a `Verified findings` section: all findings that reviewer stands behind after fact-checking, its own and the confirmed ones of earlier reviewers, merged and ordered by severity. The last reviewer's list is the result of the loop.
+The multi-model loop is what `dev review` runs by default; opt out with `--loop=off` (or by naming a single `--agent`/`--model`) for the old one-agent review. `--loop=<profile|list>` picks which reviewers run. The loop runs several reviewers one after another in the same container. Every reviewer first does its own independent review, then fact-checks each earlier review of the loop (CONFIRMED / REJECTED / UNVERIFIED per finding, with evidence) and writes both into `/workspace/.reviews/<agent>/<timestamp>-<model>.md`. The last reviewer therefore verifies everything before it. Every loop review — the file and the answer printed in the terminal — ends with a `Verified findings` section: all findings that reviewer stands behind after fact-checking, its own and the confirmed ones of earlier reviewers, merged and ordered by severity. The last reviewer's list is the result of the loop.
 
 ```bash
-dev https://github.com/keycloak/keycloak/pull/50801 --loop      # set up container + normal loop
-dev review --loop                                               # normal loop in the current container
+dev https://github.com/keycloak/keycloak/pull/50801 --loop      # set up the container (like dev <url>) + run the loop
+dev review                                                      # normal loop in the current container (the default)
 dev review --loop=best keycloak-pr-50801
 dev review --loop=bob,pro,fable                                 # any list, in this order
 dev review --loop=normal,fable                                  # profiles can be mixed into a list
-dev review --loop --append-to-prompt "focus on the token store"
+dev review --append-to-prompt "focus on the token store"       # the loop is the default; append still works
 ```
 
 | Profile  | Reviewers, in order                                    |

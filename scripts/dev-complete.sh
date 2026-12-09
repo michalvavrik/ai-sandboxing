@@ -21,7 +21,7 @@ _comp_prev=""
 _COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout use list pull sync install review follow backport pr news ."
 _COMP_AGENTS="claude bob agy"
 _COMP_MODELS="opus fable flash pro carbon"
-_COMP_LOOPS="normal best all bob flash pro carbon opus fable"
+_COMP_LOOPS="normal best all off bob flash pro carbon opus fable"
 _COMP_AUTH="api-key vertex"
 _COMP_REVIEW_OPTS="--loop= --agent= --model= --prompt --append-to-prompt --auth-method= --pi"
 
