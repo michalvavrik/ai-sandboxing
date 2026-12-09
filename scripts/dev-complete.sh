@@ -18,7 +18,7 @@ _comp_cur="${_comp_words[_comp_cword]:-}"
 _comp_prev=""
 (( _comp_cword >= 1 )) && _comp_prev="${_comp_words[_comp_cword-1]}"
 
-_COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout use list pull sync install review backport pr news ."
+_COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout use list pull sync install review follow backport pr news ."
 _COMP_AGENTS="claude bob agy"
 _COMP_MODELS="opus fable flash pro carbon"
 _COMP_LOOPS="normal best all bob flash pro carbon opus fable"
@@ -194,6 +194,9 @@ case "$_comp_cmd" in
         ;;
     review)
         if $_comp_is_opt; then _comp_emit $_COMP_REVIEW_OPTS; else _comp_emit "."; _comp_containers; fi
+        ;;
+    follow)
+        if $_comp_is_opt; then _comp_emit "--mirror-only"; else _comp_containers; fi
         ;;
     http://*|https://*|.)
         $_comp_is_opt && _comp_emit $_COMP_REVIEW_OPTS
