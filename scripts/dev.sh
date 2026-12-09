@@ -43,7 +43,7 @@ _dev_usage() {
     echo "  .              Create/enter container from current git project or study directory"
     echo "  . --loop[=profile]  Push the project into its container and run a review loop there"
     echo "  review [opts] [url|.|container-name|\"follow-up\"]  Headless agent review"
-    echo "                 (--agent=claude|bob|agy, --model=opus|fable|flash|pro, --loop[=normal|best|all|list])"
+    echo "                 (--agent=claude|bob|agy, --model=opus|fable|flash|pro|carbon, --loop[=normal|best|all|list])"
     echo "  follow [name]  Live-view the container's review document in this terminal"
     echo "                 (--mirror-only: keep a host .md fresh for your IDE instead)"
     echo "  <number>       Create/enter container for an issue of the current project"

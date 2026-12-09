@@ -15,15 +15,17 @@ _devreview_usage() {
     echo '  dev review "follow-up text"     Resume session with follow-up question'
     echo ""
     echo "Options:"
-    echo "  --agent=claude|bob|agy          Agent to use (default: claude; flash/pro imply agy)"
-    echo "  --model=opus|fable|flash|pro    opus/fable for claude (latest of each family),"
-    echo "                                  flash/pro for agy (latest, highest effort)"
+    echo "  --agent=claude|bob|agy          Agent to use (default: claude; flash/pro/carbon imply agy)"
+    echo "  --model=opus|fable|flash|pro|carbon"
+    echo "                                  opus/fable for claude (latest of each family),"
+    echo "                                  flash/pro/carbon for agy (newest Gemini Hydrogen/"
+    echo "                                  Neon/Carbon, highest effort)"
     echo "  --loop[=normal|best|all|list]   Several reviewers in sequence; each does its own"
     echo "                                  review, then fact-checks the previous ones."
-    echo "                                    normal  ${DEV_LOOP_NORMAL:-bob,flash,opus}   (default)"
+    echo "                                    normal  ${DEV_LOOP_NORMAL:-bob,pro,opus}   (default)"
     echo "                                    best    ${DEV_LOOP_BEST:-opus,pro,fable}"
-    echo "                                    all     ${DEV_LOOP_ALL:-bob,pro,opus,flash,fable}"
-    echo "                                  list: comma-separated bob|flash|pro|opus|fable"
+    echo "                                    all     ${DEV_LOOP_ALL:-bob,pro,opus,flash,carbon,fable}"
+    echo "                                  list: comma-separated bob|flash|pro|carbon|opus|fable"
     echo "                                  (gemini = flash, claude = opus, profiles may be"
     echo "                                  mixed in, e.g. --loop=normal,fable)"
     echo '  --prompt "text"                 Replace agent-specific prompt (base kept); also --prompt="text"'
@@ -64,10 +66,10 @@ for _devreview_v in "$_devreview_custom_prompt" "$_devreview_append"; do
         || { echo "dev review: --prompt / --append-to-prompt need a non-empty text" >&2; exit 1; }
 done
 
-# --model=flash|pro without --agent means the agy agent.
+# --model=flash|pro|carbon without --agent means the agy agent.
 if [[ "$_devreview_agent_set" == false ]]; then
     case "$_devreview_model" in
-        flash|pro) _devreview_agent="agy" ;;
+        flash|pro|carbon) _devreview_agent="agy" ;;
     esac
 fi
 
@@ -89,8 +91,8 @@ _devreview_check_model() {
             ;;
         agy)
             case "$_model" in
-                ""|flash|pro|opus|claude) ;;
-                *) echo "Error: --model for agy must be flash or pro (got '${_model}')" >&2; return 1 ;;
+                ""|flash|pro|carbon|opus|claude) ;;
+                *) echo "Error: --model for agy must be flash, pro or carbon (got '${_model}')" >&2; return 1 ;;
             esac
             ;;
         bob)
@@ -104,9 +106,9 @@ _devreview_check_model() {
 
 _devreview_profile() {
     case "$1" in
-        normal) echo "${DEV_LOOP_NORMAL:-bob,flash,opus}" ;;
+        normal) echo "${DEV_LOOP_NORMAL:-bob,pro,opus}" ;;
         best)   echo "${DEV_LOOP_BEST:-opus,pro,fable}" ;;
-        all)    echo "${DEV_LOOP_ALL:-bob,pro,opus,flash,fable}" ;;
+        all)    echo "${DEV_LOOP_ALL:-bob,pro,opus,flash,carbon,fable}" ;;
         *) return 1 ;;
     esac
 }
@@ -126,12 +128,12 @@ _devreview_expand_loop() {
         [[ "$_tok" == *:* ]] && _model="${_tok#*:}"
         case "$_agent" in
             bob) ;;
-            agy|gemini) _agent="agy"; _model="${_model:-flash}" ;;
-            flash|pro)  _model="$_agent"; _agent="agy" ;;
-            claude)     _model="${_model:-opus}" ;;
-            opus|fable) _model="$_agent"; _agent="claude" ;;
+            agy|gemini)       _agent="agy"; _model="${_model:-flash}" ;;
+            flash|pro|carbon) _model="$_agent"; _agent="agy" ;;
+            claude)           _model="${_model:-opus}" ;;
+            opus|fable)       _model="$_agent"; _agent="claude" ;;
             *)
-                echo "Error: unknown loop entry '${_tok}' (use bob, flash, pro, opus, fable or a profile: normal, best, all)" >&2
+                echo "Error: unknown loop entry '${_tok}' (use bob, flash, pro, carbon, opus, fable or a profile: normal, best, all)" >&2
                 return 1
                 ;;
         esac
@@ -243,19 +245,24 @@ _devreview_claude_model_arg() {
     printf -- "--model '%s'" "$_m"
 }
 
-# Antigravity: flash/pro mean the newest Gemini of that tier at the highest
-# effort listed. Gemini 4 dropped the Flash/Pro names: Hydrogen is the fast
-# tier (flash), Argon the flagship (pro); Carbon is Ultra-only and not matched.
+# Antigravity: flash/pro/carbon mean the newest Gemini of that tier at the
+# highest effort listed. Gemini 4 dropped the Flash/Pro names: Hydrogen is the
+# fast tier (flash) and Neon the flagship (pro). Neon replaced Argon, which agy
+# stopped listing by December 2026 and rejects as an unknown model; pro still
+# matches argon for a listing that has it. Carbon (carbon) is the slower
+# deep-reasoning tier, which Google AI Pro gets in agy too, not only Ultra.
 # opus/claude (legacy "Claude through Antigravity") is the newest Claude Opus.
-# DEV_AGY_FLASH_MODEL / DEV_AGY_PRO_MODEL / DEV_AGY_CLAUDE_MODEL in config.local
-# pin a model id; otherwise the newest matching id of `agy models` in the
-# container is used, falling back to a built-in default.
+# DEV_AGY_FLASH_MODEL / DEV_AGY_PRO_MODEL / DEV_AGY_CARBON_MODEL /
+# DEV_AGY_CLAUDE_MODEL in config.local pin a model id; otherwise the newest
+# matching id of `agy models` in the container is used, falling back to a
+# built-in default.
 _devreview_agy_models=""
 _devreview_agy_model() {
     local _kind="$1" _default="" _pinned="" _re="" _found=""
     case "$_kind" in
         flash)       _pinned="${DEV_AGY_FLASH_MODEL:-}";  _re='gemini-[0-9]+(\.[0-9]+)?-(flash|hydrogen)-x?high'; _default="gemini-4-hydrogen-xhigh" ;;
-        pro)         _pinned="${DEV_AGY_PRO_MODEL:-}";    _re='gemini-[0-9]+(\.[0-9]+)?-(pro|argon)-x?high';      _default="gemini-4-argon-high" ;;
+        pro)         _pinned="${DEV_AGY_PRO_MODEL:-}";    _re='gemini-[0-9]+(\.[0-9]+)?-(pro|argon|neon)-x?high'; _default="gemini-4-neon-xhigh" ;;
+        carbon)      _pinned="${DEV_AGY_CARBON_MODEL:-}"; _re='gemini-[0-9]+(\.[0-9]+)?-carbon-x?high';            _default="gemini-4-carbon-high" ;;
         opus|claude) _pinned="${DEV_AGY_CLAUDE_MODEL:-}"; _re='claude-opus-[0-9]+(-[0-9]+)?-x?high';              _default="claude-opus-5-5-high" ;;
         *) echo "$_kind"; return 0 ;;
     esac

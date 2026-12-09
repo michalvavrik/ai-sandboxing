@@ -56,7 +56,7 @@ All machine-specific values live in `config.local` (gitignored). The install scr
 | `DEV_SUBSCRIPTION_MODEL` | Default Claude model in `api-key` containers (default `opus` = latest Opus) |
 | `DEV_PI`               | `on` lets new containers use pi with the Anthropic API key, as if created with `--pi` (default `off`). See [pi with an Anthropic API key](#pi-with-an-anthropic-api-key) |
 | `DEV_VERTEX_OPUS_MODEL`, `DEV_VERTEX_FABLE_MODEL` | What `opus` / `fable` mean in `vertex` containers (opus defaults to the model in `configs/claude-settings.json`; fable has no default, so Fable is skipped on Vertex unless set) |
-| `DEV_AGY_FLASH_MODEL`, `DEV_AGY_PRO_MODEL`, `DEV_AGY_CLAUDE_MODEL` | Pin the Antigravity model ids behind `flash` / `pro` / `opus` (default: the newest Gemini Flash or Hydrogen, Gemini Pro or Argon, and Claude Opus listed by `agy models`, at the highest effort listed) |
+| `DEV_AGY_FLASH_MODEL`, `DEV_AGY_PRO_MODEL`, `DEV_AGY_CARBON_MODEL`, `DEV_AGY_CLAUDE_MODEL` | Pin the Antigravity model ids behind `flash` / `pro` / `carbon` / `opus` (default: the newest Gemini Hydrogen, Gemini Neon, Gemini Carbon and Claude Opus listed by `agy models`, at the highest effort listed) |
 | `DEV_LOOP_NORMAL`, `DEV_LOOP_BEST`, `DEV_LOOP_ALL` | Override the review loop profiles (comma-separated reviewer lists) |
 
 Project-specific source dirs in `configs/project-templates.conf` are relative to `DEV_SOURCES_DIR` (those of study projects to `DEV_EDUCATION_DIR`).
@@ -109,8 +109,8 @@ dev cp --to /workspace f.patch # copy into a specific container directory
 dev cpout pom.xml          # copy from container (relative to /workspace)
 dev cpout /tmp/file.txt    # copy from container (absolute path)
 dev cpout --to ~/review src # copy from container into a specific host directory
-dev review fix-auth        # headless review (default: claude; --agent=claude|bob|agy, --model=opus|fable|flash|pro)
-dev review --loop          # multi-model review loop (normal = bob, flash, opus; also best, all, or a list)
+dev review fix-auth        # headless review (default: claude; --agent=claude|bob|agy, --model=opus|fable|flash|pro|carbon)
+dev review --loop          # multi-model review loop (normal = bob, pro, opus; also best, all, or a list)
 dev review . --loop=best   # push the current project's branch into its container first (like dev .), then loop
 dev use fix-auth           # set current container without entering
 dev list                   # show all dev containers
@@ -129,7 +129,7 @@ dev https://github.com/keycloak/keycloak/issues/50167
 dev https://github.com/keycloak/keycloak/pull/50801
 dev https://github.com/your-user/keycloak-client/tree/my-branch
 dev https://github.com/keycloak/keycloak/pull/50801 --loop        # set up the container and run the review loop
-dev https://github.com/keycloak/keycloak/pull/50801 --loop=best   # opus, gemini pro, fable
+dev https://github.com/keycloak/keycloak/pull/50801 --loop=best   # opus, pro (Gemini Neon), fable
 
 # Inside the container:
 claude                     # start Claude Code (permissions bypassed via env var)
@@ -426,7 +426,7 @@ dev review "what about thread safety in the token store?"
 # Use a different agent or model (default agent: claude with the container's default model)
 dev review --agent=bob https://github.com/keycloak/keycloak/pull/50801
 dev review --model=fable keycloak-pr-50801          # claude, latest Fable
-dev review --model=pro keycloak-pr-50801            # agy (implied by flash/pro), newest Gemini Pro/Argon, highest effort
+dev review --model=pro keycloak-pr-50801            # agy (implied by flash/pro/carbon), newest Gemini Neon, highest effort
 dev review --agent=agy --model=flash keycloak-pr-50801
 
 # Custom prompt (replaces agent-specific template, base kept)
@@ -436,7 +436,9 @@ dev review --prompt "focus only on security issues"
 dev review --append-to-prompt "also check for Java 21 API usage"
 ```
 
-Model shortcuts always mean the newest model available, so they never need updating: `opus` / `fable` are Claude Code aliases for the latest model of each family (on Vertex they are pinned by `DEV_VERTEX_OPUS_MODEL` / `DEV_VERTEX_FABLE_MODEL`), and `flash` / `pro` pick the newest Gemini Flash or Hydrogen / Gemini Pro or Argon id from `agy models` at the highest effort listed (Gemini 4 renamed the tiers: Hydrogen is the fast one, Argon the flagship; Carbon is Ultra-only and never picked; pin with `DEV_AGY_FLASH_MODEL` / `DEV_AGY_PRO_MODEL`).
+Model shortcuts always mean the newest model of their tier, so a new model version needs no update here. `opus` and `fable` are Claude Code aliases for the latest model of each family. On Vertex they are pinned by `DEV_VERTEX_OPUS_MODEL` and `DEV_VERTEX_FABLE_MODEL`. `flash`, `pro` and `carbon` pick the newest matching id from `agy models`, at the highest effort listed. agy puts the effort into the model id, for example `gemini-4-neon-xhigh`.
+
+The names `flash` and `pro` come from the Flash and Pro tiers of Gemini 3. Gemini 4 replaced those tiers with code names. `flash` is Gemini Hydrogen, the fast tier. `pro` is Gemini Neon, the flagship. Neon replaced Argon, which agy no longer offers. `carbon` is Gemini Carbon, a slower tier for deep reasoning. Google AI Pro gets Carbon in agy, not only Ultra. On coding-agent benchmarks from late 2026, Neon at XHigh scores above Carbon, so `carbon` is meant as an extra reviewer. When Google renames a tier again, update the patterns in `_devreview_agy_model` in `scripts/dev-review.sh`. Until then, pin a model id with `DEV_AGY_FLASH_MODEL`, `DEV_AGY_PRO_MODEL` or `DEV_AGY_CARBON_MODEL` in `config.local`.
 
 Review prompts use a two-layer system in `configs/review-prompts/`:
 - `base.txt` — shared context instructions (always included)
@@ -470,11 +472,11 @@ dev review --loop --append-to-prompt "focus on the token store"
 
 | Profile  | Reviewers, in order                                    |
 |----------|--------------------------------------------------------|
-| `normal` | `bob`, `flash` (Gemini Flash/Hydrogen, highest effort), `opus`  |
-| `best`   | `opus`, `pro` (Gemini Pro/Argon, highest effort), `fable`    |
-| `all`    | `bob`, `pro`, `opus`, `flash`, `fable`                 |
+| `normal` | `bob`, `pro` (Gemini Neon, highest effort), `opus`     |
+| `best`   | `opus`, `pro` (Gemini Neon, highest effort), `fable`   |
+| `all`    | `bob`, `pro`, `opus`, `flash`, `carbon`, `fable`       |
 
-List entries: `bob`, `flash`, `pro`, `opus`, `fable`; `gemini` means `flash`, `claude` means `opus`, and `agent:model` (e.g. `agy:pro`, `claude:fable`) also works. Ran out of Bob credits? Leave `bob` out: `--loop=flash,opus`. Profiles can be redefined with `DEV_LOOP_NORMAL`, `DEV_LOOP_BEST`, `DEV_LOOP_ALL` in `config.local`.
+List entries: `bob`, `flash`, `pro`, `carbon`, `opus`, `fable`; `gemini` means `flash`, `claude` means `opus`, and `agent:model` (e.g. `agy:pro`, `claude:fable`) also works. Ran out of Bob credits? Leave `bob` out: `--loop=pro,opus`. Profiles can be redefined with `DEV_LOOP_NORMAL`, `DEV_LOOP_BEST`, `DEV_LOOP_ALL` in `config.local`.
 
 When a Gemini reviewer is in the loop and Antigravity is not signed in yet in the container, the sign-in (Google URL + code) is triggered before the loop starts, so you don't have to wait for Bob to finish and then paste a code; later runs reuse the token. A failing reviewer (e.g. no Bob credits) is reported and the loop continues with the next one; the summary at the end lists every review file. In `vertex` containers, `fable` is skipped unless `DEV_VERTEX_FABLE_MODEL` is set.
 
