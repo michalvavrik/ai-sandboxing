@@ -56,6 +56,34 @@ def canonical_url(repo_slug: str, kind: str, number: int) -> str:
     return f"https://github.com/{repo_slug}/{path}/{number}"
 
 
+_MIGRATION_GUIDE_RE = re.compile(r"Migration-Guide-(\d+)\.(\d+)")
+
+
+def latest_migration_guides(index_html: str, repo_slug: str, count: int) -> list[dict]:
+    """Newest migration guides parsed from the GitHub wiki "Migration-Guides"
+    index page HTML.
+
+    Scans for Migration-Guide-<major>.<minor> wiki links, dedupes by (major,
+    minor), and orders them by numeric version, so 4.10 is newer than 4.9 (a
+    lexical sort of the page, which is how GitHub serves the list, gets that
+    wrong). Returns up to `count` of the newest as
+    [{"version": "4.1", "url": ".../wiki/Migration-Guide-4.1"}, ...], newest first.
+
+    The URL is built from repo_slug, never read from the page, so a crafted href
+    cannot inject a link. Sub-guides (Migration-Guide-X.Y:-...) collapse into
+    their minor's plain guide. Returns [] when count <= 0 or nothing parses."""
+    if count <= 0 or not index_html:
+        return []
+    minors = {(int(m.group(1)), int(m.group(2)))
+              for m in _MIGRATION_GUIDE_RE.finditer(index_html)}
+    newest = sorted(minors, reverse=True)[:count]
+    return [
+        {"version": f"{major}.{minor}",
+         "url": f"https://github.com/{repo_slug}/wiki/Migration-Guide-{major}.{minor}"}
+        for major, minor in newest
+    ]
+
+
 def top_area_label(labels: list[str]) -> str:
     """First `area/*` label in order, else "other" (used to group the bulk bucket)."""
     for label in labels:
@@ -193,9 +221,10 @@ def render_day_html(day: str, gist: dict, items_by_id: dict,
             url = safe_url(item.get("url"), allowed)
             label = html_escape(item.get("title") or bullet.get("id"))
             text = html_escape(clamp(bullet.get("text"), limit))
+            sep = " — " if text else ""
             rendered.append(
                 f'<li><a href="{url}" target="_blank" rel="noopener noreferrer">'
-                f"{label}</a> — {text}</li>"
+                f"{label}</a>{sep}{text}</li>"
             )
         if rendered:
             out.append("<ul>")

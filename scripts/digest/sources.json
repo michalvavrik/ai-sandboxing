@@ -3,6 +3,7 @@
   "me": "michalvavrik",
   "clamp": 280,
   "retention": 15,
+  "migration_guides_shown": 2,
   "repos": {
     "quarkus": "quarkusio/quarkus",
     "keycloak": "keycloak/keycloak"

@@ -38,6 +38,15 @@ def _load_json(path):
         return None
 
 
+def _read_text(path):
+    """Read a text file, or None when it is missing (a dropped best-effort fetch)."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
 def _logins(entries):
     out = []
     for entry in entries or []:
@@ -144,6 +153,15 @@ def main(argv=None):
          f"{len(q_blog)} posts" if q_blog is not None else "unavailable")
     q_releases = _load_json(wp("quarkus.releases.json")) or []
 
+    # The latest migration guides, scraped from the wiki index. The wiki runs ahead
+    # of releases, so this also surfaces the guide for the next, unreleased version.
+    q_migration_html = _read_text(wp("quarkus.migration.html"))
+    q_migration = dl.latest_migration_guides(
+        q_migration_html or "", cfg["repos"]["quarkus"],
+        cfg.get("migration_guides_shown", 2))
+    note("quarkus.migration", q_migration_html is not None,
+         f"{len(q_migration)} guides" if q_migration_html is not None else "unavailable")
+
     # ── Keycloak ──────────────────────────────────────────────────────────
     k_merged = _collect_prs(wp("keycloak.merged.json"), "keycloak", cfg)
     note("keycloak.merged", os.path.exists(wp("keycloak.merged.json")),
@@ -187,6 +205,11 @@ def main(argv=None):
                 "bulk_merged_by_area": q_bulk_by_area,
                 "issues": q_issues,
                 "headsup": {
+                    "migration": [
+                        {"title": f"Quarkus {g['version']} migration guide",
+                         "url": g["url"]}
+                        for g in q_migration
+                    ],
                     "blog": q_blog or [],
                     "releases": [
                         {"name": r.get("name") or r.get("tag_name"),

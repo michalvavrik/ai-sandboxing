@@ -172,6 +172,11 @@ if [[ -n "$Q_BLOG" ]]; then _fetch_file "$WORK/quarkus.blog.xml" "$Q_BLOG" || ec
 if [[ -n "$K_BLOG" ]]; then _fetch_file "$WORK/keycloak.blog.xml" "$K_BLOG" || echo "fetch.sh: keycloak blog unavailable" >&2; fi
 _try "$WORK/quarkus.releases.json"  gh api "repos/${Q_REPO}/releases?per_page=5"
 _try "$WORK/keycloak.releases.json" gh api "repos/${K_REPO}/releases?per_page=5"
+# Quarkus migration guides: scrape the wiki index page (build_raw parses the newest
+# guides out of it). The wiki runs ahead of releases, so it also carries the guide
+# for the next, not-yet-released version.
+_fetch_file "$WORK/quarkus.migration.html" "https://github.com/${Q_REPO}/wiki/Migration-Guides" \
+    || echo "fetch.sh: quarkus migration guides unavailable" >&2
 _try "$WORK/keycloak.milestones.json" gh api "repos/${K_REPO}/milestones?state=open&sort=due_on&direction=asc&per_page=8"
 
 # ── Assemble ──────────────────────────────────────────────────────────────────

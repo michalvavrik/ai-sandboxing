@@ -61,10 +61,10 @@ def _age(iso):
 
 
 def _synth_headsup(items, project, headsup):
-    """Add blog/release/milestone entries to the items map under synthetic ids so
-    they render through the same safe id->URL path. Returns the ids in order."""
+    """Add migration/blog/release/milestone entries to the items map under synthetic
+    ids so they render through the same safe id->URL path. Returns the ids in order."""
     ids = []
-    for kind in ("blog", "releases", "milestones"):
+    for kind in ("migration", "blog", "releases", "milestones"):
         for n, entry in enumerate(headsup.get(kind, [])):
             iid = f"{project}-{kind}-{n}"
             items[iid] = {
@@ -113,7 +113,7 @@ def build_sections(raw, gist, cfg):
     })
     q_news = _synth_headsup(items, "quarkus", q.get("headsup", {}))
     sections.append({
-        "title": "Quarkus — Heads-up (blog, releases)",
+        "title": "Quarkus — Heads-up (migration, blog, releases)",
         "bullets": [{"id": i, "text": meta} for i, meta in q_news],
     })
 

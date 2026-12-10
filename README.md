@@ -635,7 +635,7 @@ The report is a static HTML file. `dev news` opens `file://.../index.html`. Keep
 **Two halves, so no credential is ever in CI.** A scheduled GitHub Actions workflow (`.github/workflows/digest.yml`) fetches only public data with the ephemeral `GITHUB_TOKEN` and uploads a raw snapshot as a build artifact. It is an artifact rather than a branch, so the repo's branch ruleset is untouched. It uses no Anthropic key. A crafted issue or PR therefore cannot make a model leak a key into the public log. The summarizing happens on your laptop, inside the `--pi` sandbox. On login `dev news pull` downloads the newest snapshots with `gh run download` and asks Opus for the one-line gists and the overviews. The request goes over the proxy's `/pi-anthropic` route, so the API key is injected on the host and never enters the VM. Only the raw public data is published, and on a public repo those snapshot artifacts are publicly downloadable. The curated report stays local.
 
 **What it covers.**
-- Quarkus: merged security/OIDC/Keycloak PRs listed one by one. A short overview of everything else that merged. Open security/OIDC/Keycloak issues. New blog posts and releases.
+- Quarkus: merged security/OIDC/Keycloak PRs listed one by one. A short overview of everything else that merged. Open security/OIDC/Keycloak issues. New blog posts and releases. The newest migration guides from the wiki, which runs ahead of releases so you also see the next version's guide.
 - Keycloak: open cloud-native PRs you have neither opened, reviewed, nor commented on. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
 
 Every item links to its source in a new tab.
@@ -650,7 +650,7 @@ Every item links to its source in a new tab.
 
 After that there is nothing to run. The login refresh (`dev-pull.service` runs `dev news pull`) downloads each new snapshot, creates the summarization sandbox the first time one is needed, summarizes the day inside it, and re-renders. The sandbox is a study container (no git, no GitHub, no auto-backup) created with `--pi`, so it reaches Opus only through the proxy and the key never enters the VM. `dev news setup` pre-creates it to avoid a slightly heavier first login, but it is optional.
 
-Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, and how many days to keep (15).
+Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, how many days to keep (15), and how many of the newest Quarkus migration guides to show (2).
 
 **Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment. PRs you opened yourself never appear there.
 
