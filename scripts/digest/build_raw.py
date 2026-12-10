@@ -120,6 +120,7 @@ def main(argv=None):
         cfg = json.load(handle)
     me = cfg["me"]
     cn_label = cfg.get("keycloak_cloud_native_label", "team/cloud-native")
+    default_branch = cfg.get("default_branch", "main")
 
     def wp(name):
         return os.path.join(args.work, name)
@@ -178,6 +179,10 @@ def main(argv=None):
         if dl.awaiting_you(_logins(pr.get("reviews")), _logins(pr.get("comments")),
                            pr_author, me):
             item = dl.classify_pr(pr, "keycloak", cfg)
+            # Backports (PRs not targeting the default branch) are easy to start
+            # reviewing before noticing the branch, so lead the title with it.
+            item["title"] = dl.backport_title(
+                item["title"], pr.get("baseRefName"), default_branch)
             k_awaiting.append(record(item))
     note("keycloak.cloud_native_open", os.path.exists(wp("keycloak.cloudnative_open.json")),
          f"{len(k_awaiting)} awaiting you of {len(k_cn_open)} open")

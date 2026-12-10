@@ -4,6 +4,7 @@
   "clamp": 280,
   "retention": 15,
   "migration_guides_shown": 2,
+  "default_branch": "main",
   "repos": {
     "quarkus": "quarkusio/quarkus",
     "keycloak": "keycloak/keycloak"

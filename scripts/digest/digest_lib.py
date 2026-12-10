@@ -177,6 +177,17 @@ def classify_pr(raw: dict, project: str, config: dict) -> dict:
     }
 
 
+def backport_title(title: str, base_ref, default_branch: str) -> str:
+    """Prefix a PR title with its target branch when the PR does not target the
+    repo's default branch, i.e. a backport to a release branch. Makes such PRs
+    recognizable in the review list without opening them. Returns the title
+    unchanged when base_ref is empty or is the default branch. Example:
+    ("Fix X", "release/26.8", "main") -> "[release/26.8] Fix X"."""
+    if base_ref and base_ref != default_branch:
+        return f"[{base_ref}] {title}"
+    return title
+
+
 def render_day_html(day: str, gist: dict, items_by_id: dict,
                     menu_days: list[str], config: dict) -> str:
     """Render one day's self-contained HTML.

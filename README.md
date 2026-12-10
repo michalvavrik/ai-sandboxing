@@ -636,7 +636,7 @@ The report is a static HTML file. `dev news` opens `file://.../index.html`. Keep
 
 **What it covers.**
 - Quarkus: merged security/OIDC/Keycloak PRs listed one by one. A short overview of everything else that merged. Open security/OIDC/Keycloak issues. New blog posts and releases. The newest migration guides from the wiki, which runs ahead of releases so you also see the next version's guide.
-- Keycloak: open cloud-native PRs you have neither opened, reviewed, nor commented on. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
+- Keycloak: open cloud-native PRs you have neither opened, reviewed, nor commented on. Ones not targeting the default branch (backports to a release branch) lead their title with the branch, so you spot them before you start reviewing. Merged cloud-native PRs and a short overview of the rest. Open cloud-native issues. Releases and milestones.
 
 Every item links to its source in a new tab.
 
@@ -650,7 +650,7 @@ Every item links to its source in a new tab.
 
 After that there is nothing to run. The login refresh (`dev-pull.service` runs `dev news pull`) downloads each new snapshot, creates the summarization sandbox the first time one is needed, summarizes the day inside it, and re-renders. The sandbox is a study container (no git, no GitHub, no auto-backup) created with `--pi`, so it reaches Opus only through the proxy and the key never enters the VM. `dev news setup` pre-creates it to avoid a slightly heavier first login, but it is optional.
 
-Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, how many days to keep (15), and how many of the newest Quarkus migration guides to show (2).
+Configuration lives in `scripts/digest/sources.json`. It holds the repositories, the security label set and keywords, the Keycloak cloud-native label, the blog feed URLs, how many days to keep (15), how many of the newest Quarkus migration guides to show (2), and the default branch (`main`) that marks any other PR target as a backport.
 
 **Note.** The "awaiting your review" list is your whole backlog of untouched cloud-native PRs, not only this window's. It stays until you review or comment. PRs you opened yourself never appear there.
 

@@ -155,7 +155,7 @@ _cn_open() {
     : >"$acc"
     for n in $nums; do
         if _fetch_json "$tmp" gh pr view "$n" --repo "$K_REPO" \
-                --json "number,title,labels,author,createdAt,reviews,comments"; then
+                --json "number,title,labels,author,createdAt,reviews,comments,baseRefName"; then
             cat "$tmp" >>"$acc"; printf '\n' >>"$acc"
         else
             echo "fetch.sh: PR ${n} view unavailable" >&2
