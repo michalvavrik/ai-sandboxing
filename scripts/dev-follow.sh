@@ -72,8 +72,11 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                 echo "  --mirror-only  Keep the host mirror file fresh and print its path (open it"
                 echo "                 in your IDE, whose preview auto-reloads); no terminal viewer."
                 echo ""
+                echo "Long lines wrap to the window; each link shows as a short label with a"
+                echo "handle like [3] — press o then the number to open it in your browser."
+                echo ""
                 echo "Viewer keys: j/k or ↑/↓ scroll, space/b page, n/p jump between findings,"
-                echo "             g/G top/bottom, / search, q quit."
+                echo "             o open a link, g/G top/bottom, / search, q quit."
                 exit 0 ;;
             -*) echo "dev follow: unknown option '$1'" >&2; exit 1 ;;
             *) _devfollow_name="$1"; shift ;;
