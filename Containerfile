@@ -132,8 +132,9 @@ RUN git clone --depth 1 --single-branch --branch main \
         https://github.com/quarkusio/quarkus.git /opt/workspace/quarkus
 USER root
 
-# ── Entrypoint (+ the sanitizer it runs after checkouts, + the auto-backup loop)
-COPY --chmod=755 entrypoint.sh scripts/dev-git-sanitize.sh scripts/dev-auto-backup.sh scripts/dev-workspace-sync.sh /opt/dev/
+# ── Entrypoint (+ its helper library, the sanitizer it runs after checkouts, and
+# the auto-backup loop)
+COPY --chmod=755 entrypoint.sh entrypoint-lib.sh scripts/dev-git-sanitize.sh scripts/dev-auto-backup.sh scripts/dev-workspace-sync.sh /opt/dev/
 
 # ── Per-template agent instructions (entrypoint loads one by DEV_TEMPLATE_KEY) ─
 COPY configs/template-instructions/ /opt/dev/template-instructions/

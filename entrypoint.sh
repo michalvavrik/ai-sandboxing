@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+# Helper library (first-run network timeouts + the _dev_net_try wrapper). Sourced
+# loudly: a missing library should abort at once, not let first-run setup run with
+# unbounded network calls that could wedge the boot before sshd starts.
+source "$(dirname "$(readlink -f "$0")")/entrypoint-lib.sh"
+
 ulimit -Hn 393216 2>/dev/null || ulimit -Hn "$(ulimit -HH)" 2>/dev/null || true
 ulimit -Sn 196608 2>/dev/null || ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true
 
@@ -303,7 +308,7 @@ if [ -d /opt/dev-keys ]; then
 
     _gh_auth_pid=""
     if [ -f /opt/dev-keys/gh-pat-container ]; then
-        (cat /opt/dev-keys/gh-pat-container | runuser -u dev -- gh auth login --with-token || \
+        (cat /opt/dev-keys/gh-pat-container | runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" gh auth login --with-token || \
             echo "ERROR: gh auth login failed — check gh-pat-container token" >&2) &
         _gh_auth_pid=$!
     fi
@@ -462,10 +467,10 @@ elif [ -n "${DEV_TEMPLATE_KEY:-}" ]; then
                 chown dev:dev "$_clone_base"
                 if [ -d /opt/project-src/.git ]; then
                     echo "Cloning workspace from host source (shallow)..."
-                    runuser -u dev -- git clone --depth 1 file:///opt/project-src "$_clone_base"
+                    runuser -u dev -- timeout "${DEV_FIRST_RUN_CLONE_TIMEOUT}" git clone --depth 1 file:///opt/project-src "$_clone_base"
                 else
                     echo "No host source mounted, cloning from GitHub (shallow)..."
-                    runuser -u dev -- git clone --depth 1 \
+                    runuser -u dev -- timeout "${DEV_FIRST_RUN_CLONE_TIMEOUT}" git clone --depth 1 \
                         "https://github.com/${_org}/${_repo}.git" "$_clone_base"
                 fi
             fi
@@ -477,9 +482,9 @@ elif [ -n "${DEV_TEMPLATE_KEY:-}" ]; then
                 /workspace
         else
             if [ -d /opt/project-src/.git ]; then
-                runuser -u dev -- git clone --depth 1 file:///opt/project-src /workspace
+                runuser -u dev -- timeout "${DEV_FIRST_RUN_CLONE_TIMEOUT}" git clone --depth 1 file:///opt/project-src /workspace
             else
-                runuser -u dev -- git clone --depth 1 \
+                runuser -u dev -- timeout "${DEV_FIRST_RUN_CLONE_TIMEOUT}" git clone --depth 1 \
                     "https://github.com/${_org}/${_repo}.git" /workspace
             fi
         fi
@@ -627,16 +632,16 @@ AGENTSMD
         if [ -n "${_gh_auth_pid:-}" ]; then wait "$_gh_auth_pid" 2>/dev/null || true; fi
         echo "Backport: checking out ${DEV_BACKPORT_BRANCH} for PR #${DEV_BACKPORT_PR}..."
         if runuser -u dev -- bash -c \
-            "cd /workspace && git fetch --quiet upstream '${DEV_BACKPORT_BRANCH}' && git checkout -q -B '${_target_branch}' FETCH_HEAD"; then
+            "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} git fetch --quiet upstream '${DEV_BACKPORT_BRANCH}' && git checkout -q -B '${_target_branch}' FETCH_HEAD"; then
             # Reviews and dev pr diff the backport against the maintenance branch tip.
             runuser -u dev -- bash -c "cd /workspace && git rev-parse HEAD > .base" 2>/dev/null || true
             # The original merged commit, for the agent to inspect and cherry-pick.
-            if runuser -u dev -- git -C /workspace fetch --quiet upstream "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null; then
+            if runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" git -C /workspace fetch --quiet upstream "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null; then
                 runuser -u dev -- git -C /workspace update-ref refs/backport/source "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null || true
             else
                 echo "WARNING: could not fetch the original commit ${DEV_BACKPORT_MERGE_COMMIT}; the agent must fetch it" >&2
             fi
-            runuser -u dev -- bash -c "gh pr view ${DEV_BACKPORT_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
+            runuser -u dev -- bash -c "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr view ${DEV_BACKPORT_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
             runuser -u dev -- bash -c "cd /workspace && printf 'source_pr=%s\nmerge_commit=%s\ntarget_branch=%s\ntarget_version=%s\ncloses_issue=%s\n' '${DEV_BACKPORT_SOURCE_URL}' '${DEV_BACKPORT_MERGE_COMMIT}' '${DEV_BACKPORT_BRANCH}' '${DEV_BACKPORT_TARGET}' '${DEV_BACKPORT_ISSUE}' > .backport" || true
             runuser -u dev -- bash -c "grep -qxF '.backport' /workspace/.git/info/exclude 2>/dev/null || echo '.backport' >> /workspace/.git/info/exclude" || true
         else
@@ -653,12 +658,12 @@ AGENTSMD
             fi
             echo "Checking out PR #${DEV_PR_NUMBER}..."
             if runuser -u dev -- bash -c \
-                "cd /workspace && gh pr checkout -f ${DEV_PR_NUMBER} --repo ${DEV_TEMPLATE_KEY}"; then
-                _sanitize_workspace "$(runuser -u dev -- gh pr view "${DEV_PR_NUMBER}" --repo "${DEV_TEMPLATE_KEY}" \
+                "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr checkout -f ${DEV_PR_NUMBER} --repo ${DEV_TEMPLATE_KEY}"; then
+                _sanitize_workspace "$(_dev_net_try runuser -u dev -- gh pr view "${DEV_PR_NUMBER}" --repo "${DEV_TEMPLATE_KEY}" \
                     --json commits --jq '.commits[].oid' 2>/dev/null | tr '\n' ' ')"
             fi
             runuser -u dev -- bash -c \
-                "gh pr view ${DEV_PR_NUMBER} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
+                "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr view ${DEV_PR_NUMBER} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
         fi
     fi
 
@@ -670,12 +675,12 @@ AGENTSMD
             fi
             echo "Checking out branch ${DEV_BRANCH_NAME} from ${DEV_FORK_ORG}/${_repo}..."
             if runuser -u dev -- bash -c \
-                "cd /workspace && git fetch https://github.com/${DEV_FORK_ORG}/${_repo}.git ${DEV_BRANCH_NAME} && git checkout -B '${DEV_BRANCH_NAME}' FETCH_HEAD" \
+                "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} git fetch https://github.com/${DEV_FORK_ORG}/${_repo}.git ${DEV_BRANCH_NAME} && git checkout -B '${DEV_BRANCH_NAME}' FETCH_HEAD" \
                 && [ "${DEV_FORK_ORG}" != "${DEV_AUTOMATION_USER:-dev-automation}" ]; then
                 # Branches pushed by `dev .` / `dev show` are already sanitized; others are not.
                 [ -n "$_gh_auth_pid" ] && wait "$_gh_auth_pid" 2>/dev/null
-                _default=$(runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null) || _default=""
-                _sanitize_workspace "$(runuser -u dev -- gh api --paginate \
+                _default=$(_dev_net_try runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)
+                _sanitize_workspace "$(_dev_net_try runuser -u dev -- gh api --paginate \
                     "repos/${DEV_TEMPLATE_KEY}/compare/${_default:-main}...${DEV_FORK_ORG}:${DEV_BRANCH_NAME}" \
                     --jq '.commits[].sha' 2>/dev/null | tr '\n' ' ')"
             fi
@@ -693,11 +698,11 @@ AGENTSMD
         fi
         echo "Resolve: checking out PR #${DEV_RESOLVE_PR}..."
         if runuser -u dev -- bash -c \
-            "cd /workspace && gh pr checkout -f ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} && git checkout -q -B '${_target_branch}'"; then
-            _sanitize_workspace "$(runuser -u dev -- gh pr view "${DEV_RESOLVE_PR}" --repo "${DEV_TEMPLATE_KEY}" \
+            "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr checkout -f ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} && git checkout -q -B '${_target_branch}'"; then
+            _sanitize_workspace "$(_dev_net_try runuser -u dev -- gh pr view "${DEV_RESOLVE_PR}" --repo "${DEV_TEMPLATE_KEY}" \
                 --json commits --jq '.commits[].oid' 2>/dev/null | tr '\n' ' ')"
             runuser -u dev -- bash -c \
-                "gh pr view ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
+                "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr view ${DEV_RESOLVE_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
         else
             echo "WARNING: could not check out PR #${DEV_RESOLVE_PR} for resolve" >&2
         fi
@@ -711,12 +716,12 @@ AGENTSMD
         [ -n "${_gh_auth_pid:-}" ] && wait "$_gh_auth_pid" 2>/dev/null || true
         _resolve_base_ref="${DEV_RESOLVE_BASE_REF:-}"
         if [ -z "$_resolve_base_ref" ]; then
-            _resolve_base_ref=$(runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" \
+            _resolve_base_ref=$(runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" gh repo view "${DEV_TEMPLATE_KEY}" \
                 --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null) || _resolve_base_ref="main"
         fi
         echo "Resolve: fetching upstream ${_resolve_base_ref}..."
         _resolve_base_commit=""
-        if runuser -u dev -- git -C /workspace fetch --quiet upstream "$_resolve_base_ref" 2>/dev/null; then
+        if runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" git -C /workspace fetch --quiet upstream "$_resolve_base_ref" 2>/dev/null; then
             _resolve_base_commit=$(runuser -u dev -- git -C /workspace rev-parse FETCH_HEAD 2>/dev/null) || _resolve_base_commit=""
         fi
         [ -n "$_resolve_base_commit" ] \
@@ -726,7 +731,7 @@ AGENTSMD
         fi
         if [ -n "${DEV_RESOLVE_ISSUE_URL:-}" ] && ! [ -f /workspace/.issue ]; then
             runuser -u dev -- bash -c \
-                "gh issue view '${DEV_RESOLVE_ISSUE_URL##*/}' --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.issue" || true
+                "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh issue view '${DEV_RESOLVE_ISSUE_URL##*/}' --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.issue" || true
         fi
         printf 'mode=%s\npr=%s\nhead_ref=%s\nhead_repo=%s\nbase_ref=%s\nbase_commit=%s\nissue=%s\ncontext=%s\n' \
             "${DEV_RESOLVE_MODE}" "${DEV_RESOLVE_PR_URL:-}" "${DEV_RESOLVE_HEAD_REF:-}" "${DEV_RESOLVE_HEAD_REPO:-}" \
@@ -740,7 +745,7 @@ AGENTSMD
     if [ -n "${DEV_ISSUE_NUMBER:-}" ]; then
         if ! [ -f /workspace/.issue ]; then
             runuser -u dev -- bash -c \
-                "gh issue view ${DEV_ISSUE_NUMBER} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.issue" || true
+                "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh issue view ${DEV_ISSUE_NUMBER} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.issue" || true
         fi
     fi
 
@@ -753,9 +758,9 @@ AGENTSMD
             runuser -u dev -- bash -c "printf '%s\n' '${DEV_BASE_COMMIT}' > /workspace/.base" || true
         elif [ -n "${DEV_BRANCH_NAME:-}" ] && [ -z "${DEV_PR_NUMBER:-}" ]; then
             [ -n "$_gh_auth_pid" ] && wait "$_gh_auth_pid" 2>/dev/null
-            _default=$(runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null) || _default=""
-            _base=$(runuser -u dev -- gh api "repos/${DEV_TEMPLATE_KEY}/compare/${_default:-main}...${DEV_FORK_ORG}:${DEV_BRANCH_NAME}" \
-                --jq '.merge_base_commit.sha' 2>/dev/null) || _base=""
+            _default=$(_dev_net_try runuser -u dev -- gh repo view "${DEV_TEMPLATE_KEY}" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)
+            _base=$(_dev_net_try runuser -u dev -- gh api "repos/${DEV_TEMPLATE_KEY}/compare/${_default:-main}...${DEV_FORK_ORG}:${DEV_BRANCH_NAME}" \
+                --jq '.merge_base_commit.sha' 2>/dev/null)
             if echo "$_base" | grep -qE '^[0-9a-f]{40}$'; then
                 runuser -u dev -- bash -c "printf '%s\n' '${_base}' > /workspace/.base" || true
             else
@@ -794,10 +799,10 @@ AGENTSMD
     # first-run setup, any failure is skipped and the container still starts.
     _auto_freshen_main() {
         local _def _tip _head _base _recorded
-        _def=$(runuser -u dev -- bash -c "cd /workspace && git ls-remote --symref upstream HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD\$|\1|p'") || _def=""
+        _def=$(_dev_net_try runuser -u dev -- bash -c "cd /workspace && git ls-remote --symref upstream HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD\$|\1|p'")
         _def="${_def:-main}"
         echo "Freshening workspace on upstream/${_def}..."
-        if ! runuser -u dev -- git -C /workspace fetch --quiet upstream "$_def" 2>/dev/null; then
+        if ! runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" git -C /workspace fetch --quiet upstream "$_def" 2>/dev/null; then
             echo "  skipped: could not fetch upstream/${_def} (offline?)"
             return 0
         fi

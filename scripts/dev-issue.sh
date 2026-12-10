@@ -154,6 +154,7 @@ if [[ "${DEV_SKIP_ENTER:-}" == "1" ]]; then
     done
     if ! ssh -q -o ConnectTimeout=1 -o BatchMode=yes "$_devissue_name" true &>/dev/null; then
         echo "Error: SSH not ready after 120s" >&2
+        _dev_ssh_unreachable_hint "$_devissue_name" >&2
         exit 1
     fi
 else

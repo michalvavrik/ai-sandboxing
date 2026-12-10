@@ -1226,6 +1226,20 @@ _dev_wait_ssh() {
     done
 }
 
+# When an SSH-readiness wait gives up, explain whether the container is wedged
+# (up, but sshd never came up — first-run setup likely hung before starting it)
+# or simply not running, and what to do about it. The callers print it to stderr.
+_dev_ssh_unreachable_hint() {
+    local _dev_name="$1"
+    if _dev_container_running "$_dev_name"; then
+        echo "Container '${_dev_name}' is running but sshd never became reachable — first-run setup may have hung before starting sshd."
+        echo "  Inspect: podman logs ${_dev_name}"
+        echo "  Remove:  dev delete --dont-sync ${_dev_name}"
+    else
+        echo "Container '${_dev_name}' is not running — see 'podman logs ${_dev_name}'."
+    fi
+}
+
 _dev_ensure_running() {
     local _dev_name="$1"
     _DEV_WAS_STOPPED=false
@@ -1236,6 +1250,7 @@ _dev_ensure_running() {
         _dev_update_ssh_config "$_dev_name"
         if ! _dev_wait_ssh "$_dev_name"; then
             echo "Error: container '${_dev_name}' did not become reachable via SSH in time" >&2
+            _dev_ssh_unreachable_hint "$_dev_name" >&2
             return 1
         fi
     else
