@@ -106,7 +106,7 @@ _san_rewritten=0
 for _san_c in "${_san_order[@]}"; do
     _san_tree="" _san_author="" _san_committer="" _san_in_body=false _san_body=""
     _san_old_parents=() _san_new_parents=() _san_parents_changed=false
-    while IFS= read -r _san_line; do
+    while IFS= read -r _san_line || [[ -n "$_san_line" ]]; do
         if [[ "$_san_in_body" == true ]]; then
             _san_body+="${_san_line}"$'\n'
             continue
@@ -148,7 +148,7 @@ for _san_c in "${_san_order[@]}"; do
     printf '%s' "$_san_new_body" > "$_san_msgfile"
     _san_new=$(GIT_AUTHOR_NAME="$_san_an" GIT_AUTHOR_EMAIL="$_san_ae" GIT_AUTHOR_DATE="$_san_ad" \
         GIT_COMMITTER_NAME="$_san_cn" GIT_COMMITTER_EMAIL="$_san_ce" GIT_COMMITTER_DATE="$_san_cd" \
-        git commit-tree "$_san_tree" "${_san_new_parents[@]}" --no-gpg-sign -F "$_san_msgfile")
+        git commit-tree "$_san_tree" "${_san_new_parents[@]}" --no-gpg-sign -F "$_san_msgfile" </dev/null)
     _san_map["$_san_c"]="$_san_new"
     _san_rewritten=$(( _san_rewritten + 1 ))
 done
