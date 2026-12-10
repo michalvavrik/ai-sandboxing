@@ -292,6 +292,8 @@ def _run(stdscr, path):
         except OSError:
             m = mtime
         changed = m != mtime
+        if rows:  # a move at the end of the previous iteration may have overshot either end
+            top = max(0, min(top, len(rows) - 1))
         old_disp, old_logical = disp, (rows[top][0] if rows else 0)
         if changed:
             raw_lines, mtime, src = _load(path)
