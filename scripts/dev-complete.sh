@@ -180,9 +180,9 @@ case "$_comp_cmd" in
         ;;
     merge)
         if [[ "$_comp_prev" == "-m" ]]; then exit 0
-        elif $_comp_is_opt; then _comp_emit "-m" "-p"
         elif _comp_tkey=$(_dev_detect_template_from_cwd 2>/dev/null) && _dev_template_is_study "$_comp_tkey"; then
-            _comp_study_paths
+            if $_comp_is_opt; then _comp_emit "--all"; else _comp_study_paths; fi
+        elif $_comp_is_opt; then _comp_emit "-m" "-p"
         else _comp_project_containers
         fi
         ;;

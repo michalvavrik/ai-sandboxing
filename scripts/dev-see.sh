@@ -105,7 +105,7 @@ if _dev_container_is_study "$_devsee_name"; then
                    if (same > 0) print "  (" same " more, the same as yours)"
                }'
     echo "Compare a changed file: diff -u ${_devsee_study}/<path> ${_devsee_review}/<path>"
-    echo "Take files into ${_devsee_study}: dev merge (the new ones) or dev merge <path>... (also replaces yours, backed up)"
+    echo "Take files into ${_devsee_study}: dev merge (new files only), dev merge --all (all of them, replacing yours, backed up), or dev merge <path>... (only the named ones)"
     exit 0
 fi
 

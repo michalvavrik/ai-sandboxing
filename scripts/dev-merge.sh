@@ -6,7 +6,7 @@
 # merge copies files `dev see` fetched into the study directory instead
 # (_devmerge_study). See _devmerge_usage.
 set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/dev-common.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/dev-common.sh"
 
 _devmerge_usage() {
     cat <<'USAGE'
@@ -43,13 +43,14 @@ created from an issue, a PR or by `dev new` use in-review/<feature>
 a PR container of your own PR targets the PR's in-review/* branch).
 
 Study containers:
-       dev merge [name] [path...]
+       dev merge [name] [--all | path...]
 
 Copies files the last `dev see` fetched into the study directory, at the same
 relative paths (relative to /workspace, as dev see lists them). Without paths
 only the new files (A); a file that replaces one of yours (M) is only taken
 when you name it or a directory it is in, and your version is saved to a
-tarball first.
+tarball first. --all takes everything at once, the files that replace yours
+included (the same as naming . , the whole tree).
 USAGE
 }
 
@@ -57,10 +58,12 @@ USAGE
 # directory, so only what you could look at — into the study directory, at the
 # same relative paths. Without paths only the new files; one that replaces a
 # file of yours is taken only when its path or a directory it is in is given,
-# after your version was saved to a tarball in DEV_STUDY_SAVE_DIR.
+# after your version was saved to a tarball in DEV_STUDY_SAVE_DIR. When _all is
+# true and no paths are given, every file is taken, the ones that replace yours
+# included (the same as naming the whole tree with "."), those saved first too.
 _devmerge_study() {
-    local _name="$1" _review _study _p _start _f _saved=""
-    shift
+    local _name="$1" _all="$2" _review _study _p _start _f _saved=""
+    shift 2
     local _named=true _new=() _repl=() _left=()
     local -A _seen=()
     _review="${DEV_STUDY_SEE_DIR}/${_name}"
@@ -73,9 +76,12 @@ _devmerge_study() {
         echo "Error: nothing fetched from '${_name}' yet — run 'dev see' first" >&2
         return 1
     fi
+    # No paths: take only the new files (A), unless --all, which takes the whole
+    # tree, the files that replace yours (M) included — the same as naming "."
+    # below, where _named stays true.
     if (( $# == 0 )); then
-        _named=false
         set -- .
+        [[ "$_all" == true ]] || _named=false
     fi
     for _p in "$@"; do
         while [[ "$_p" == ./* ]]; do _p="${_p#./}"; done
@@ -132,9 +138,13 @@ _devmerge_study() {
     return 0
 }
 
+# Sourced (by tests) → define the functions above and stop. Executed → dispatch.
+[[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0
+
 _devmerge_mode="merge"
 _devmerge_message=""
 _devmerge_push=false
+_devmerge_all=false
 _devmerge_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -142,6 +152,7 @@ while [[ $# -gt 0 ]]; do
         -m) _devmerge_message="${2:?'-m requires a message'}"; shift 2 ;;
         -m*) _devmerge_message="${1#-m}"; shift ;;
         -p) _devmerge_push=true; shift ;;
+        --all) _devmerge_all=true; shift ;;
         --help|-h) _devmerge_usage; exit 0 ;;
         -*) echo "dev ${_devmerge_mode}: unknown option '$1'" >&2; _devmerge_usage >&2; exit 1 ;;
         *) _devmerge_args+=("$1"); shift ;;
@@ -162,11 +173,19 @@ readonly _devmerge_name
 if _dev_container_is_study "$_devmerge_name"; then
     if [[ "$_devmerge_mode" == "squash" || -n "$_devmerge_message" || "$_devmerge_push" == true ]]; then
         echo "Error: ${_devmerge_name} is a study container — there is no commit to squash, push or write a message for" >&2
-        echo "('dev merge [path...]' copies files of the last dev see into its directory)" >&2
+        echo "('dev merge [--all | path...]' copies files of the last dev see into its directory)" >&2
         exit 1
     fi
-    _devmerge_study "$_devmerge_name" "${_devmerge_args[@]}"
+    if [[ "$_devmerge_all" == true && ${#_devmerge_args[@]} -gt 0 ]]; then
+        echo "Error: dev merge --all takes the whole tree; do not also name paths" >&2
+        exit 1
+    fi
+    _devmerge_study "$_devmerge_name" "$_devmerge_all" "${_devmerge_args[@]}"
     exit 0
+fi
+if [[ "$_devmerge_all" == true ]]; then
+    echo "Error: --all is only for study containers (it takes every file the last dev see fetched)" >&2
+    exit 1
 fi
 if (( ${#_devmerge_args[@]} > 0 )); then
     echo "Error: container '${_devmerge_args[0]}' does not exist" >&2
