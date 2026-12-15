@@ -731,4 +731,5 @@ If the whole mechanism fails and the container won't even start, the workspace s
 ## Known issues
 
 - agy review doesn't print progress
+- `dev enter` fails on an IPv4-only Wi-Fi network. The guest init prints `netlink returned an error for mod_route4: -101`, and the entrypoint guard then refuses to start with `FATAL ... no passt default route`. passt returns the guest netmask as `0.0.0.0` in the `-i` dual-stack mode libkrun uses, while plain `passt` and `passt -i <iface> -4` read the real mask on the same network. It is specific to the network, not the build. The same passt and kernel worked earlier the same day on IPv6-carrying networks. The trigger is IPv6 being present only as a link-local address, which is what an IPv4-only network leaves. A network with real IPv6 is unaffected, so a phone tether is the quickest unblock. Disabling host IPv6 does not help.
 
