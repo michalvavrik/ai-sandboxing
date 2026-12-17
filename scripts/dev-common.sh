@@ -1496,7 +1496,10 @@ _dev_detect_template_from_cwd() {
 readonly DEV_AUTOMATION_REMOTE="dev-automation"
 
 _dev_git_ssh() {
-    echo "ssh -i ${DEV_KEYS_DIR}/id_ed25519_dev_automation -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    # -F /dev/null: ignore ~/.ssh/config so a personal `Host github.com`
+    # IdentityFile (e.g. one added by key rotation) can't override the pinned
+    # automation identity and push as the wrong GitHub account.
+    echo "ssh -F /dev/null -i ${DEV_KEYS_DIR}/id_ed25519_dev_automation -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 }
 
 _dev_automation_remote_url() {
