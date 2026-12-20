@@ -43,19 +43,21 @@ ME="$(jq -r '.me // empty' "$CONFIG")"
 
 # Items you are already involved in carry no news for you — you are subscribed to
 # them. involves: covers author, assignee, commenter and @-mention; reviewed-by:
-# adds a reviewer (issues cannot be reviewed, so only PR searches use it). gh reads
-# a leading "-" as a flag, so these negated qualifiers are passed after a "--".
-PR_EXCLUDE_SELF=()
+# adds a reviewer (issues cannot be reviewed, so only PR searches use it). The merged
+# PR query (gh pr list --search) takes these negated qualifiers inside the search
+# string; the issue query (gh search issues) takes them as positional args after "--"
+# (gh would otherwise read a leading "-" as a flag).
+PR_EXCLUDE_SEARCH=""
 ISSUE_EXCLUDE_SELF=()
 if [[ -n "$ME" ]]; then
-    PR_EXCLUDE_SELF=("-involves:${ME}" "-reviewed-by:${ME}")
+    PR_EXCLUDE_SEARCH=" -involves:${ME} -reviewed-by:${ME}"
     ISSUE_EXCLUDE_SELF=("-involves:${ME}")
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/digest-fetch.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-PR_FIELDS="number,title,labels,url,author,createdAt"
+PR_FIELDS="number,title,labels,author,createdAt,baseRefName"
 
 # GitHub is flaky (rate limits, 5xx, transient network), so every fetch retries
 # with backoff. Seconds to wait before attempts 2 and 3 (3 attempts total).
@@ -114,12 +116,15 @@ _try() {
 echo "fetch.sh: window ${SINCE} → ${DATE}"
 
 # ── Merged PRs (both projects) ────────────────────────────────────────────────
+# gh pr list (not gh search prs) so the base branch comes back in --json: the digest
+# shows the target branch on every non-default-branch PR. --state merged keeps the
+# query from defaulting to open; the date window and self-exclusion go in --search.
 _try "$WORK/quarkus.merged.json" \
-    gh search prs --repo "$Q_REPO" --merged --limit 200 --json "$PR_FIELDS" \
-    -- "merged:>=${SINCE}" "${PR_EXCLUDE_SELF[@]}"
+    gh pr list --repo "$Q_REPO" --state merged --limit 200 --json "$PR_FIELDS" \
+    --search "merged:>=${SINCE}${PR_EXCLUDE_SEARCH}"
 _try "$WORK/keycloak.merged.json" \
-    gh search prs --repo "$K_REPO" --merged --limit 200 --json "$PR_FIELDS" \
-    -- "merged:>=${SINCE}" "${PR_EXCLUDE_SELF[@]}"
+    gh pr list --repo "$K_REPO" --state merged --limit 200 --json "$PR_FIELDS" \
+    --search "merged:>=${SINCE}${PR_EXCLUDE_SEARCH}"
 
 # ── Open issues: OR over labels, deduped by number ────────────────────────────
 _issues_or() {
@@ -155,7 +160,7 @@ _cn_open() {
     : >"$acc"
     for n in $nums; do
         if _fetch_json "$tmp" gh pr view "$n" --repo "$K_REPO" \
-                --json "number,title,labels,author,createdAt,reviews,comments,baseRefName"; then
+                --json "number,title,labels,author,createdAt,reviews,comments,baseRefName,isDraft"; then
             cat "$tmp" >>"$acc"; printf '\n' >>"$acc"
         else
             echo "fetch.sh: PR ${n} view unavailable" >&2

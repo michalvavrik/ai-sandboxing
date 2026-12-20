@@ -39,6 +39,13 @@ li a { font-weight: 600; text-decoration: none; }
 li a:hover { text-decoration: underline; }
 .empty { opacity: .6; font-style: italic; }
 footer { margin-top: 3rem; font-size: 12px; opacity: .6; }
+.draft { display: inline-block; background: #8a6d00; color: #fff; font-size: 11px;
+  font-weight: 700; letter-spacing: .03em; padding: 0 .3rem; border-radius: .3rem;
+  vertical-align: middle; margin-right: .2rem; }
+.branch { display: inline-block; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: color-mix(in srgb, #6366f1 28%, transparent); padding: 0 .3rem;
+  border-radius: .3rem; vertical-align: middle; margin-right: .2rem; }
+.by { color: color-mix(in srgb, CanvasText 55%, transparent); font-size: 12px; }
 """.strip()
 
 
@@ -171,21 +178,27 @@ def classify_pr(raw: dict, project: str, config: dict) -> dict:
         "labels": labels,
         "author": author,
         "created_at": raw.get("createdAt"),
+        "base_ref": raw.get("baseRefName"),
+        "is_draft": bool(raw.get("isDraft")),
         "section": "security" if is_security else "bulk",
         "keyword_hits": hits,
         "top_area": top_area_label(labels),
     }
 
 
-def backport_title(title: str, base_ref, default_branch: str) -> str:
-    """Prefix a PR title with its target branch when the PR does not target the
-    repo's default branch, i.e. a backport to a release branch. Makes such PRs
-    recognizable in the review list without opening them. Returns the title
-    unchanged when base_ref is empty or is the default branch. Example:
-    ("Fix X", "release/26.8", "main") -> "[release/26.8] Fix X"."""
+def branch_badge(base_ref, default_branch: str) -> str:
+    """The target branch to show on a PR, or "" when it targets the default branch
+    (or the base is unknown). Any other branch is surfaced as-is: a release backport,
+    an integration branch like quarkus-next, or a direct change to a release branch.
+
+    It is deliberately not called a "backport". Keycloak has no reliable backport
+    marker (the backport/* labels live on the source PR that requests the backport,
+    and real backport PRs mark themselves inconsistently or not at all), so the
+    honest, recognizable signal is the branch name itself. Example:
+    ("release/26.8", "main") -> "release/26.8"; ("main", "main") -> ""."""
     if base_ref and base_ref != default_branch:
-        return f"[{base_ref}] {title}"
-    return title
+        return base_ref
+    return ""
 
 
 def render_day_html(day: str, gist: dict, items_by_id: dict,
@@ -198,6 +211,7 @@ def render_day_html(day: str, gist: dict, items_by_id: dict,
     and target/rel are set on links."""
     allowed = config["allowed_hosts"]
     limit = config.get("clamp", 280)
+    default_branch = config.get("default_branch", "main")
     out = [
         "<!doctype html>",
         '<html lang="en">',
@@ -233,9 +247,19 @@ def render_day_html(day: str, gist: dict, items_by_id: dict,
             label = html_escape(item.get("title") or bullet.get("id"))
             text = html_escape(clamp(bullet.get("text"), limit))
             sep = " — " if text else ""
+            # Trusted, escaped metadata taken from the item (never the model gist): a
+            # DRAFT badge, the target branch for any non-default-branch PR, and the
+            # author. Absent fields (e.g. heads-up items) render nothing.
+            draft = '<span class="draft">DRAFT</span> ' if item.get("is_draft") else ""
+            branch = branch_badge(item.get("base_ref"), default_branch)
+            branch_html = (f'<span class="branch">{html_escape(branch)}</span> '
+                           if branch else "")
+            author = item.get("author")
+            by = f' <span class="by">by @{html_escape(author)}</span>' if author else ""
             rendered.append(
-                f'<li><a href="{url}" target="_blank" rel="noopener noreferrer">'
-                f"{label}</a>{sep}{text}</li>"
+                f'<li>{draft}{branch_html}'
+                f'<a href="{url}" target="_blank" rel="noopener noreferrer">'
+                f"{label}</a>{by}{sep}{text}</li>"
             )
         if rendered:
             out.append("<ul>")
