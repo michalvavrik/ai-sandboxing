@@ -32,6 +32,9 @@ Every time you mention a GitHub comment, review, issue, PR, commit or CI run, gi
 
 Every time you point at code — in a finding, a step of a Path, or a fix — give a clickable GitHub permalink to the exact lines, in this form: `https://github.com/<owner>/<repo>/blob/<full-40-char-sha>/<path>#L<start>-L<end>`. Use the head commit of the branch under review (`gh pr view --json headRefOid -q .headRefOid` for a PR, otherwise `git rev-parse HEAD`) and the repository that commit lives in (for a PR from a fork, the fork's repo). The SHA must be the full 40-character hash, never a branch name, or the link will drift. For lines that are not committed anywhere on GitHub (uncommitted edits, or a purely local review), give `file:line` instead — the maintainer opens those in the editor.
 
+## Configuration property names
+Write every configuration property name in full, exactly as it is defined. Never abbreviate it or drop its leading namespace: keeping only the last segment or two — `source`, or `roles.source` — is still wrong. Write the whole name, e.g. `quarkus.oidc.roles.source`. A shortened name is ambiguous and usually names a different setting than the one you mean, so it misleads the reader and can make a finding read as real when it is not. This bites hardest in a Trigger, Scenario or Fix, where the exact property decides the outcome. If you are unsure of the full name, look it up in the code or docs rather than guessing.
+
 ## Output format
 
 Write the complete review to `/workspace/.reviews/<agent>/<ISO-timestamp>.md`. When mentioning the review file to the user or writing it out, you MUST provide its full absolute path (e.g. `/workspace/.reviews/agy/2026-09-14T10-47-22Z.md`) rather than just the filename.
