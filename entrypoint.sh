@@ -82,11 +82,18 @@ export DOCKER_HOST=unix:///run/user/1000/podman/podman.sock
 export TESTCONTAINERS_RYUK_DISABLED=true
 export HISTFILE=/dev/null
 export CLAUDE_DANGEROUSLY_SKIP_PERMISSIONS=true
-# Claude Code's critical-path removal check prompts even in bypass mode and
-# denies after a timeout. Nothing in this VM can hurt the host, so relax the
-# two sub-checks that have a switch: rm inside sh/bash -c scripts and rm of a
-# command-substitution target. Removals of /, ~, top-level directories or
-# variable targets are still checked — there is no switch for those.
+# Claude Code's critical-path removal check prompts even in bypass mode and then
+# denies after a timeout. It flags rm of /, ~, the working directory, a top-level
+# directory, or a variable or glob target. Nothing in this VM can hurt the host,
+# so turn the check off entirely. CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS
+# (Claude Code v2.1.311 and newer) disables every remaining critical-path rm prompt
+# while in bypassPermissions mode. Claude Code reads it only from the launch
+# environment, never from a settings.json env block, so it belongs here with the
+# other exports. No allow rule and no PreToolUse hook can override the check, so this
+# env var is the only switch for it. The two narrower switches below still matter on
+# Claude Code older than v2.1.311. They cover rm inside an sh or bash -c script, and
+# rm of a command-substitution target.
+export CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1
 export CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT=1
 export CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT=1
 # Force the classic (scrolling) renderer so the terminal keeps its native
