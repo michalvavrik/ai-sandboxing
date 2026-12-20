@@ -49,6 +49,10 @@ _LINK_RE = re.compile(
 # build_rows styles.
 _NORMAL, _SEP, _HEADER = 0, 1, 2
 
+# Blank rows inserted above each finding card's separator rule, so consecutive
+# cards read as distinct blocks instead of running together.
+_CARD_GAP = 2
+
 
 def sanitize_text(s):
     """Replace every control/non-printable character (except newline and tab) with a
@@ -150,15 +154,20 @@ def wrap_segments(text, width):
 
 def build_rows(display_lines, width):
     """Flatten display lines into ``(logical_index, text, style)`` screen rows:
-    word-wrapped to `width`, with a separator rule inserted above every finding
-    card and that card's rows marked ``_HEADER`` so the viewer can emphasise them.
-    The separator row carries the card's own logical index, so anchoring to the
-    card lands the viewport on the rule just above its header."""
+    word-wrapped to `width`, with a blank ``_CARD_GAP`` gap and a separator rule
+    inserted above every finding card and that card's rows marked ``_HEADER`` so
+    the viewer can emphasise them. The gap is skipped for a card that is the very
+    first line (no gap at the top of the document). The separator row carries the
+    card's own logical index, so anchoring to the card lands the viewport on the
+    rule just above its header; the gap rows carry the previous logical index, so
+    they stay above that anchor and only separate the card when scrolling past."""
     rule = "─" * max(1, width)
     rows = []
     for i, line in enumerate(display_lines):
         card = is_card_header(line)
         if card:
+            if rows:  # not the top of the document
+                rows.extend((i - 1, "", _NORMAL) for _ in range(_CARD_GAP))
             rows.append((i, rule, _SEP))
         style = _HEADER if card else _NORMAL
         for seg in wrap_segments(line, width):
