@@ -1702,6 +1702,27 @@ _dev_container_label() {
     echo "$_dev_value"
 }
 
+# The PR number a container was created for (dev-issue.sh's pull path sets
+# DEV_PR_NUMBER), empty when it is not a PR container.
+_dev_container_pr_number() {
+    podman inspect --format '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$1" 2>/dev/null \
+        | sed -n 's/^DEV_PR_NUMBER=//p' || true
+}
+
+# True when the container is a review of someone else's pull request, which holds no
+# state worth keeping on delete. Only dev-issue.sh's pull path sets DEV_PR_NUMBER,
+# and your own PR is checked out onto an in-review/* branch (see dev-issue.sh), so a
+# PR container whose dev-original-branch is not in-review/* is a review of a PR you
+# do not own. dev delete skips the workspace save and the backup for these. Their
+# only unsaved state is the dev-auto/<name>/main snapshot, while your real work
+# always lives on in-review/*, which dev delete never touches.
+_dev_container_is_pr_review() {
+    local _dev_name="$1"
+    [[ -n "$(_dev_container_pr_number "$_dev_name")" ]] || return 1
+    [[ "$(_dev_container_label "$_dev_name" "dev-original-branch")" == in-review/* ]] && return 1
+    return 0
+}
+
 # Host branch `dev merge` / `dev squash` put the agent's work on:
 #   - the branch the container was created from with `dev .` (main -> main,
 #     feature-x -> feature-x);
@@ -1714,8 +1735,7 @@ _dev_container_target_branch() {
     case "$_dev_label" in
         in-review/*) echo "$_dev_label"; return 0 ;;
     esac
-    _dev_pr=$(podman inspect --format '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$_dev_name" 2>/dev/null \
-        | sed -n 's/^DEV_PR_NUMBER=//p') || _dev_pr=""
+    _dev_pr=$(_dev_container_pr_number "$_dev_name")
     if [[ -n "$_dev_label" && "$_dev_label" != dev-auto/* && -z "$_dev_pr" ]]; then
         echo "$_dev_label"
     else
@@ -1792,26 +1812,29 @@ _dev_container_name_to_feature() {
     fi
 }
 
+# _dev_backup_and_delete_branch <src-dir> <branch> [skip-backup]
+# Pushes the branch to backup/<feature>/<kind>/<timestamp> on the fork, then deletes
+# it locally. With skip-backup "true" the branch is only deleted and nothing is
+# pushed, used when deleting a disposable PR-review container.
 _dev_backup_and_delete_branch() {
-    local _dev_src_dir="$1" _dev_branch="$2"
-    local _dev_feature
-    _dev_feature=$(_dev_strip_lifecycle_prefix "$_dev_branch")
-    local _dev_ts
-    _dev_ts=$(date +%s)
-    local _dev_backup_branch
+    local _dev_src_dir="$1" _dev_branch="$2" _dev_skip_backup="${3:-false}"
 
-    if [[ "$_dev_branch" == in-review/* ]]; then
-        _dev_backup_branch="backup/${_dev_feature}/in-review/${_dev_ts}"
-    elif [[ "$_dev_branch" == dev-auto/* ]]; then
-        _dev_backup_branch="backup/${_dev_feature}/dev-auto/${_dev_ts}"
-    else
-        _dev_backup_branch="backup/${_dev_feature}/other/${_dev_ts}"
+    if [[ "$_dev_skip_backup" != true ]]; then
+        local _dev_feature _dev_ts _dev_backup_branch
+        _dev_feature=$(_dev_strip_lifecycle_prefix "$_dev_branch")
+        _dev_ts=$(date +%s)
+        if [[ "$_dev_branch" == in-review/* ]]; then
+            _dev_backup_branch="backup/${_dev_feature}/in-review/${_dev_ts}"
+        elif [[ "$_dev_branch" == dev-auto/* ]]; then
+            _dev_backup_branch="backup/${_dev_feature}/dev-auto/${_dev_ts}"
+        else
+            _dev_backup_branch="backup/${_dev_feature}/other/${_dev_ts}"
+        fi
+        echo "Backing up ${_dev_branch} to ${_dev_backup_branch}..."
+        git -C "$_dev_src_dir" push "$DEV_GHCR_USER" \
+            "refs/heads/${_dev_branch}:refs/heads/${_dev_backup_branch}" 2>/dev/null || \
+            echo "WARNING: could not push backup to ${DEV_GHCR_USER} (remote may not exist)" >&2
     fi
-
-    echo "Backing up ${_dev_branch} to ${_dev_backup_branch}..."
-    git -C "$_dev_src_dir" push "$DEV_GHCR_USER" \
-        "refs/heads/${_dev_branch}:refs/heads/${_dev_backup_branch}" 2>/dev/null || \
-        echo "WARNING: could not push backup to ${DEV_GHCR_USER} (remote may not exist)" >&2
 
     git -C "$_dev_src_dir" branch -D "$_dev_branch" 2>/dev/null || true
 }

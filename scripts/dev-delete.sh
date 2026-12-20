@@ -13,6 +13,8 @@ for _devdel_arg in "$@"; do
             echo "synced to the host branch dev-auto/<name>/main, which is backed up to your fork"
             echo "(backup/<feature>/dev-auto/<timestamp>, kept ${DEV_BACKUP_MAX_AGE_DAYS} days) before it is deleted."
             echo "in-review/* branches are not touched. --dont-sync skips the sync."
+            echo "A PR-review container (a review of someone else's PR) skips the save and backup"
+            echo "automatically: its workspace is disposable and your in-review/* work is untouched."
             echo "A study container's workspace is saved to ${DEV_STUDY_SAVE_DIR}/<name>-<timestamp>-*.tar.gz"
             echo "instead (kept ${DEV_BACKUP_MAX_AGE_DAYS} days); --dont-sync skips that too."
             exit 0
@@ -35,6 +37,9 @@ _devdel_src_dir=""
 [[ -n "$_devdel_template_key" ]] && _devdel_src_dir=$(_dev_resolve_src_dir "$_devdel_template_key" 2>/dev/null) || true
 _devdel_study=false
 _dev_container_is_study "$_devdel_name" && _devdel_study=true
+# A review of someone else's PR has no state worth keeping: skip the save and backup.
+_devdel_pr_review=false
+_dev_container_is_pr_review "$_devdel_name" && _devdel_pr_review=true
 
 # A study container's workspace exists nowhere else (no git branch): save it
 # to a tarball first, and do not delete when that fails (--dont-sync does).
@@ -54,7 +59,9 @@ fi
 # Save the workspace to the host branch dev-auto/<name>/main before deleting
 # (unless --dont-sync or recreate). It is backed up to your fork by the
 # lifecycle cleanup below, so nothing is lost for DEV_BACKUP_MAX_AGE_DAYS.
-if [[ "$_devdel_sync" == true && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" && -n "$_devdel_src_dir" ]]; then
+if [[ "$_devdel_pr_review" == true && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" ]]; then
+    echo "PR review of #$(_dev_container_pr_number "$_devdel_name") — skipping workspace save and backup (in-review work, if any, is untouched)."
+elif [[ "$_devdel_sync" == true && "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" && -n "$_devdel_src_dir" ]]; then
     _devdel_branch="dev-auto/${_devdel_name}/main"
     if _dev_ensure_running "$_devdel_name" \
         && _dev_sync_workspace "$_devdel_name" "$_devdel_branch" \
@@ -100,7 +107,7 @@ if [[ -n "$_devdel_template_key" && "$_devdel_study" != true && "${DEV_SKIP_BRAN
             [[ -z "$_devdel_da" ]] && continue
             _devdel_da="${_devdel_da#\* }"
             _devdel_da="${_devdel_da## }"
-            _dev_backup_and_delete_branch "$_devdel_src_dir" "$_devdel_da"
+            _dev_backup_and_delete_branch "$_devdel_src_dir" "$_devdel_da" "$_devdel_pr_review"
         done < <(git -C "$_devdel_src_dir" branch --list "dev-auto/${_devdel_name}/*" 2>/dev/null)
         _dev_forget_shown "$_devdel_src_dir" "$_devdel_name"
 
