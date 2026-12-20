@@ -34,11 +34,15 @@ _REPLACEMENT = "·"  # visible middle dot marking a stripped control character
 _HEAD_RE = re.compile(r"^#{1,6}\s")
 # A finding-card header, in the forms the review models actually emit: an ATX
 # heading (``### [major · NEW] …``), an inline-code header (``` `[major …]` ```),
-# or a bold header (``**[major …]**``). A numbered or bulleted summary line
-# (``1. **[major]…``, ``- **[major]…``) is deliberately excluded — it starts with
-# the list marker — so the "## Findings" summary is not counted twice.
-_CARD_RE = re.compile(r"^(?:#{1,6}[ \t]+|\*\*|`)?\[(?:critical|major|minor|nit)\b",
-                      re.IGNORECASE)
+# or a bold header (``**[major …]**``), each optionally numbered right after that
+# marker (``### 1. [major …]``, ``` `1. [major …]` ```) so the card can be cited by
+# number. A numbered or bulleted summary line (``1. **[major]…``, ``- **[major]…``)
+# is still excluded — its number or bullet comes *before* any card marker, so it
+# starts with the list marker — and so the "## Findings" summary is not counted
+# twice. The card's own number, by contrast, follows the marker.
+_CARD_RE = re.compile(
+    r"^(?:(?:#{1,6}[ \t]+|\*\*|`)(?:\d+\.[ \t]+)?)?\[(?:critical|major|minor|nit)\b",
+    re.IGNORECASE)
 
 # A markdown link ``[label](http…)`` or a bare http(s) URL. Only http/https are
 # linkified; group 1/2 are a markdown link's label/url, group 3 a bare url.
