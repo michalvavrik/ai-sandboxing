@@ -134,7 +134,7 @@ else
 fi
 
 # Verify SSH access — if not working, guide the user
-_dev_ssh_output=$(ssh -i "$_DEV_SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1) || true
+_dev_ssh_output=$(ssh -F /dev/null -i "$_DEV_SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1) || true
 if echo "$_dev_ssh_output" | grep -q "$DEV_AUTOMATION_USER"; then
     echo "SSH key already registered and working."
 else
@@ -150,7 +150,7 @@ else
     echo ""
     read -rp "Press Enter after adding the key..."
 
-    _dev_ssh_output=$(ssh -i "$_DEV_SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1) || true
+    _dev_ssh_output=$(ssh -F /dev/null -i "$_DEV_SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1) || true
     if echo "$_dev_ssh_output" | grep -q "$DEV_AUTOMATION_USER"; then
         echo "SSH verification passed."
     else
