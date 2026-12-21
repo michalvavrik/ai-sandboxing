@@ -206,6 +206,13 @@ def anchor_offset(old_lines, old_top, new_lines):
     return max(0, min(old_top, len(new_lines) - 1))
 
 
+def status_label(subject):
+    """Leading status-bar segment naming the container/PR being followed, or '' when
+    none is given. Sanitised like everything else the viewer draws."""
+    s = sanitize_text(subject or "").strip()
+    return f"{s} | " if s else ""
+
+
 # ── curses UI (exercised by hand, not in the unit tests) ─────────────────────
 
 def _load(path):
@@ -286,7 +293,7 @@ def _search(stdscr, label):
     return s.strip()
 
 
-def _run(stdscr, path):
+def _run(stdscr, path, label=""):
     curses.use_default_colors()
     try:
         curses.curs_set(0)
@@ -344,7 +351,7 @@ def _run(stdscr, path):
         if flash:
             bar = flash
         else:
-            bar = f" review | finding {cur}/{total} | {len(urls)} links | updated {when}"
+            bar = f" {status_label(label)}review | finding {cur}/{total} | {len(urls)} links | updated {when}"
             if src:
                 bar += f" | {src}"
             bar += "  —  j/k ↑↓  space/b  n/p finding  o open  / search  g/G  q "
@@ -400,10 +407,11 @@ def _run(stdscr, path):
 
 def main(argv):
     if len(argv) < 2:
-        sys.stderr.write("usage: dev_review_view.py <markdown-file>\n")
+        sys.stderr.write("usage: dev_review_view.py <markdown-file> [status-label]\n")
         return 2
+    label = argv[2] if len(argv) > 2 else os.environ.get("DEV_FOLLOW_LABEL", "")
     try:
-        curses.wrapper(_run, argv[1])
+        curses.wrapper(_run, argv[1], label)
     except KeyboardInterrupt:
         pass
     return 0

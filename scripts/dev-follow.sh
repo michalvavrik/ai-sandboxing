@@ -110,17 +110,22 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     _devfollow_loop_pid=$!
 
     _devfollow_cleanup() {
+        _dev_reset_terminal_title
         kill "$_devfollow_loop_pid" 2>/dev/null || true
         pkill -P "$_devfollow_loop_pid" 2>/dev/null || true
         _dev_stop_if_was_stopped "$_devfollow_name" 2>/dev/null || true
     }
     trap _devfollow_cleanup EXIT INT TERM
 
+    # Title the tab, and label the viewer's status bar, with the PR being followed.
+    _dev_set_terminal_title "$_devfollow_name"
+    _devfollow_label=$(_dev_build_title "$_devfollow_name" "$(_dev_container_subject "$_devfollow_name")")
+
     if [[ "$_devfollow_mirror_only" == true ]]; then
         echo "Mirroring '${_devfollow_name}' review → ${_devfollow_mirror}"
         echo "Open that file in your IDE (its Markdown preview auto-reloads). Ctrl-C to stop."
         wait "$_devfollow_loop_pid"
     else
-        python3 "${DEV_SCRIPTS_DIR}/dev_review_view.py" "$_devfollow_mirror" || true
+        python3 "${DEV_SCRIPTS_DIR}/dev_review_view.py" "$_devfollow_mirror" "$_devfollow_label" || true
     fi
 fi

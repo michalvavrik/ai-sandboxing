@@ -148,6 +148,7 @@ fi
 _dev_release_proxy_port "$_devdel_name"
 podman rm -f "$_devdel_name"
 _dev_remove_ssh_config "$_devdel_name"
+_dev_forget_container "$_devdel_name"
 echo "Container '${_devdel_name}' deleted."
 
 # Remove bounded disk files

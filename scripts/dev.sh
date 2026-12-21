@@ -55,8 +55,9 @@ _dev_usage() {
     echo "  --pi, --pi=on|off  Newly created containers may use pi with the Anthropic API key"
     echo "                 kept on the host (default: DEV_PI from config.local, else off)"
     echo ""
-    echo "The container a command works with is remembered per terminal: after 'dev new foo'"
-    echo "or 'dev enter foo', 'dev see', 'dev review', 'dev cp' ... apply to foo."
+    echo "The container a command works with is remembered. After 'dev new foo' or 'dev enter foo',"
+    echo "'dev see', 'dev review', 'dev cp' ... apply to foo in that terminal, and a new terminal or"
+    echo "split falls back to that last-used container. 'dev use bar' switches; 'dev delete foo' clears it."
 }
 
 # Run a subcommand script. _DEV_SHELL_PID lets the script report the container

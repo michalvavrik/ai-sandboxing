@@ -486,19 +486,40 @@ _dev_release_proxy_port() {
     fi
 }
 
+# The XDG runtime dir holding the remembered-container pointers. DEV_RUN_DIR
+# overrides it (tests point it at a tmp dir so they never touch real state).
+_dev_run_dir() {
+    echo "${DEV_RUN_DIR:-/run/user/$(id -u)}"
+}
+
 # Report the container a command works with. dev.sh reads the per-shell file
 # (dev-last-container.<shell pid>) after each command to update
-# DEV_LAST_CONTAINER in the calling shell; the global file lets
-# `dev review <url>` find the container dev-issue.sh set up. Tab completion
-# sets _DEV_NO_REMEMBER so it never changes state.
+# DEV_LAST_CONTAINER in the calling shell; the global file lets a later command —
+# including one in a fresh shell or terminal split — resume the same container
+# (see _dev_last_container_global). Tab completion sets _DEV_NO_REMEMBER so it
+# never changes state.
 _dev_remember_container() {
     local _dev_name="${1:-}"
     [[ -z "$_dev_name" || -n "${_DEV_NO_REMEMBER:-}" ]] && return 0
-    local _dev_run="/run/user/$(id -u)"
+    local _dev_run; _dev_run="$(_dev_run_dir)"
     echo "$_dev_name" > "${_dev_run}/dev-last-container" 2>/dev/null || true
     if [[ -n "${_DEV_SHELL_PID:-}" ]]; then
         echo "$_dev_name" > "${_dev_run}/dev-last-container.${_DEV_SHELL_PID}" 2>/dev/null || true
     fi
+}
+
+# The container remembered across shells, echoed only when it still exists, so a
+# fresh shell (a new terminal split) resumes the last-used container with no
+# `dev use`. Empty when the pointer is missing or the container is gone.
+_dev_last_container_global() {
+    local _dev_file _dev_name
+    _dev_file="$(_dev_run_dir)/dev-last-container"
+    [[ -r "$_dev_file" ]] || return 0
+    _dev_name="$(<"$_dev_file")"
+    if [[ -n "$_dev_name" ]] && _dev_container_exists "$_dev_name"; then
+        printf '%s\n' "$_dev_name"
+    fi
+    return 0
 }
 
 _dev_resolve_name() {
@@ -526,6 +547,9 @@ _dev_resolve_name() {
                 fi
             fi
             if [[ -z "$_dev_name" ]]; then
+                _dev_name="$(_dev_last_container_global)"
+            fi
+            if [[ -z "$_dev_name" ]]; then
                 echo "Error: no container specified and multiple (or zero) exist. Use 'dev use <name>' first." >&2
                 return 1
             fi
@@ -533,6 +557,63 @@ _dev_resolve_name() {
     fi
     _dev_remember_container "$_dev_name"
     echo "$_dev_name"
+}
+
+# ── Terminal tab title + cross-shell cleanup ─────────────────────────────────
+
+# Build the tab title shown while a container is actively in use:
+# "<name> - <subject>", or just "<name>" when there is no subject. The subject is
+# an untrusted PR/issue title, so it passes a strict [A-Za-z0-9 space] allowlist:
+# no escape, control, C1 or bidi byte can reach the terminal. The name we generated
+# keeps its own safe characters. Capped so a long title never overflows the tab.
+_dev_build_title() {
+    local _dev_name="$1" _dev_subject="${2:-}" _dev_n _dev_s _dev_title
+    _dev_n=$(printf '%s' "$_dev_name" | LC_ALL=C tr -cd 'A-Za-z0-9._/-')
+    _dev_s=$(printf '%s' "$_dev_subject" | LC_ALL=C tr -cd 'A-Za-z0-9 ' | tr -s ' ')
+    _dev_s="${_dev_s# }"; _dev_s="${_dev_s% }"
+    if [[ -n "$_dev_s" ]]; then
+        _dev_title="${_dev_n} - ${_dev_s}"
+    else
+        _dev_title="$_dev_n"
+    fi
+    printf '%s' "${_dev_title:0:72}"
+}
+
+# The PR/issue title stored for a container (the dev-subject label, set at creation
+# when known), empty otherwise.
+_dev_container_subject() {
+    _dev_container_label "$1" "dev-subject"
+}
+
+# Title the terminal tab for the container now in use, and restore it afterwards,
+# only when stdout is a TTY. The title is pushed on the terminal's title stack so
+# the reset restores whatever was there before (a terminal without the stack keeps
+# the title until the next prompt). Only _dev_build_title's allowlisted bytes are
+# emitted, so the viewer's no-escape-injection guarantee holds here too.
+_dev_set_terminal_title() {
+    [[ -t 1 ]] || return 0
+    local _dev_title
+    _dev_title=$(_dev_build_title "$1" "$(_dev_container_subject "$1")")
+    [[ -n "$_dev_title" ]] || return 0
+    printf '\033[22;2t\033]2;%s\007' "$_dev_title"
+}
+
+_dev_reset_terminal_title() {
+    [[ -t 1 ]] || return 0
+    printf '\033[23;2t'
+}
+
+# Drop the cross-shell pointer (and any per-shell copies) when it names <container>,
+# so after `dev delete` a fresh split does not resume a container that is gone.
+_dev_forget_container() {
+    local _dev_name="$1" _dev_run _dev_f
+    [[ -n "$_dev_name" ]] || return 0
+    _dev_run="$(_dev_run_dir)"
+    for _dev_f in "${_dev_run}/dev-last-container" "${_dev_run}"/dev-last-container.*; do
+        [[ -f "$_dev_f" ]] || continue
+        if [[ "$(<"$_dev_f")" == "$_dev_name" ]]; then rm -f "$_dev_f"; fi
+    done
+    return 0
 }
 
 # Model to use for a Claude alias (opus, fable) in a Vertex container, where
@@ -784,7 +865,9 @@ _dev_maybe_stop_proxy() {
 _dev_console() {
     local _dev_rc=0
     _dev_ensure_proxy "$1"
+    _dev_set_terminal_title "$1"
     podman start -ai "$1" || _dev_rc=$?
+    _dev_reset_terminal_title
     _dev_maybe_stop_proxy "$1" || true
     return "$_dev_rc"
 }
@@ -1134,6 +1217,11 @@ _dev_create_container() {
         fi
     fi
 
+    # The PR/issue title (set by dev-issue.sh from the gh call it already makes).
+    # An array, not an unquoted ${:+}, because the title contains spaces.
+    local _dev_subject_label=()
+    [[ -n "${DEV_SUBJECT:-}" ]] && _dev_subject_label=(--label="dev-subject=${DEV_SUBJECT}")
+
     echo "Creating container '${_dev_name}'..."
     if ! podman create -it \
         --runtime="$DEV_RUNTIME" \
@@ -1162,6 +1250,7 @@ _dev_create_container() {
         ${DEV_RESOLVE_HEAD_REPO:+--label="dev-resolve-head-repo=${DEV_RESOLVE_HEAD_REPO}"} \
         ${DEV_RESOLVE_BASE_REF:+--label="dev-resolve-base-ref=${DEV_RESOLVE_BASE_REF}"} \
         ${DEV_RESOLVE_MODE:+--label="dev-resolve-mode=${DEV_RESOLVE_MODE}"} \
+        "${_dev_subject_label[@]+"${_dev_subject_label[@]}"}" \
         -e "PROXY_PORT=${_dev_port}" \
         -e "DEV_PI=${_dev_pi}" \
         "${_dev_auth_args[@]}" \
@@ -1392,7 +1481,11 @@ _dev_ssh_cmd() {
         return 1
     fi
     if [[ $# -eq 0 ]]; then
-        ssh -qt "$_dev_name" "cd /workspace 2>/dev/null; exec \$SHELL -l"
+        local _dev_rc=0
+        _dev_set_terminal_title "$_dev_name"
+        ssh -qt "$_dev_name" "cd /workspace 2>/dev/null; exec \$SHELL -l" || _dev_rc=$?
+        _dev_reset_terminal_title
+        return "$_dev_rc"
     else
         ssh -q "$_dev_name" "$@"
     fi
@@ -1935,7 +2028,10 @@ _dev_resolve_project_container() {
         return 0
     fi
 
-    _dev_last="${DEV_LAST_CONTAINER:-}"
+    # A fresh shell (new terminal split) has no DEV_LAST_CONTAINER; fall back to the
+    # cross-shell pointer. The cwd-belongs check below still gates which project it
+    # may apply to, so this never crosses a container into the wrong directory.
+    _dev_last="${DEV_LAST_CONTAINER:-$(_dev_last_container_global)}"
     [[ -n "$_dev_last" ]] && ! _dev_container_exists "$_dev_last" && _dev_last=""
     for _dev_c in "$_dev_last" "$_dev_fallback"; do
         if [[ -n "$_dev_c" ]] && _dev_container_exists "$_dev_c" && _dev_check_container_cwd "$_dev_c" 2>/dev/null; then

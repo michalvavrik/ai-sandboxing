@@ -257,6 +257,10 @@ fi
 
 _dev_ensure_running "$_devreview_name"
 
+# Title the terminal tab with the PR under review for the duration of the run.
+trap '_dev_reset_terminal_title' EXIT
+_dev_set_terminal_title "$_devreview_name"
+
 _devreview_auth=$(podman inspect --format '{{index .Config.Labels "dev-auth-method"}}' "$_devreview_name" 2>/dev/null) || true
 [[ "$_devreview_auth" == "api-key" ]] || _devreview_auth="vertex"
 

@@ -142,9 +142,9 @@ agy                        # start Antigravity CLI (Google Gemini models)
 pi                         # start pi (containers created with --pi; the host proxy adds the API key)
 ```
 
-The current container is remembered per terminal: whatever a `dev` command worked with — created by `dev new`/`dev .`/`dev <url>`, named explicitly, or resolved from the cwd — becomes the target of the following `dev enter`, `dev see`, `dev cp`, `dev review`, ... in that terminal. A failed command never clears it, and flags (`dev delete --dont-sync`) are never mistaken for names.
-Use `dev use <name>` to set the current container from a different terminal.
-When nothing is remembered and multiple containers exist, commands resolve by cwd: `cd ~/sources/quarkus && dev see` picks the quarkus container if exactly one matches.
+The current container is remembered. Whatever a `dev` command worked with, created by `dev new`/`dev .`/`dev <url>`, named explicitly, or resolved from the cwd, becomes the target of the following `dev enter`, `dev see`, `dev cp`, `dev review` in that terminal. A failed command never clears it, and flags like `dev delete --dont-sync` are never mistaken for names.
+A new terminal or Ghostty split falls back to that last-used container, so resuming work rarely needs `dev use`. Use `dev use <name>` to switch to a different one. `dev delete` clears the pointer so a new split never resumes a container that is gone.
+The cwd still disambiguates by project. `cd ~/sources/quarkus && dev see` picks the quarkus container when exactly one matches, even from a brand-new terminal.
 
 `dev see`, `dev show`, `dev merge` and `dev squash` change the checkout of the project's source directory, so they only run inside it (`~/sources/quarkus` for quarkus containers) and only for that project's containers: a container named on the command line or the remembered one is refused when it belongs to another project. Without a name they take the remembered container if it is the project's, else (`dev show`) the container the current branch maps to, else the project's only container — with two keycloak containers and one quarkus container, `cd ~/sources/quarkus && dev see` needs no name. Tab completion offers only the project's containers there. Containers of a project without a source directory are not bound to any directory.
 
@@ -496,9 +496,11 @@ dev follow --mirror-only        # keep a host .md fresh to open in your IDE inst
 
 The review file lives inside the micro-VM (`/workspace/.reviews/<agent>/<timestamp>.md`), where `podman cp`/`exec` are unreliable, so `dev follow` streams it over SSH: a one-second loop in the container sends the newest review file — length-framed, and only when it changes — and the host writes it atomically to `${XDG_CACHE_HOME:-~/.cache}/dev-sandbox-review/<container>.md`. The connection reconnects on its own if the container restarts.
 
-By default, a small `curses` viewer renders that mirror and re-reads it on every change, keeping you anchored to the finding you are reading even when a revision resizes the findings above it. Keys: `j`/`k` or arrows scroll, space/`b` page, `n`/`p` jump between findings, `g`/`G` top/bottom, `/` search, `q` quit; the status bar shows `finding 3/15` and how long ago the document last changed. `--mirror-only` skips the viewer and only keeps the host file fresh, for opening on another screen in an IDE whose Markdown preview auto-reloads (IntelliJ does).
+By default, a small `curses` viewer renders that mirror and re-reads it on every change, keeping you anchored to the finding you are reading even when a revision resizes the findings above it. Keys: `j`/`k` or arrows scroll, space/`b` page, `n`/`p` jump between findings, `g`/`G` top/bottom, `/` search, `q` quit; the status bar shows which container and PR you are following, `finding 3/15`, and how long ago the document last changed. `--mirror-only` skips the viewer and only keeps the host file fresh, for opening on another screen in an IDE whose Markdown preview auto-reloads (IntelliJ does).
 
 Every line is sanitized before it reaches the screen (control and escape bytes, the terminal answerback/report class, and bidirectional-override "Trojan Source" characters are neutralized), nothing in the document is executed, and raw permalink URLs are left intact so the terminal keeps them clickable.
+
+While a container is in active use, by `dev follow`, `dev enter`, or `dev review`, the terminal tab is titled with the container name and, for a PR container, the PR title. A strict `[A-Za-z0-9 space]` allowlist on that untrusted PR text keeps any escape sequence out of your terminal, and the previous title is restored when the command exits. Plain issues and older containers show the name and number only.
 
 ## MCP server proxy
 

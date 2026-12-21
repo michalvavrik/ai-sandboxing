@@ -115,8 +115,13 @@ fi
 # New container — pass context via env, entrypoint handles checkout
 if [[ "$_devissue_type" == "pull" ]]; then
     export DEV_PR_NUMBER="$_devissue_number"
-    _devissue_head=$(gh pr view "$_devissue_number" --repo "$_devissue_template_key" \
-        --json headRefName,headRepositoryOwner --jq '"\(.headRepositoryOwner.login) \(.headRefName)"' 2>/dev/null) || true
+    # One gh call feeds both the head-branch handling and the dev-subject label
+    # (the PR title) that titles the terminal tab while you use the container.
+    _devissue_pr_json=$(gh pr view "$_devissue_number" --repo "$_devissue_template_key" \
+        --json headRefName,headRepositoryOwner,title 2>/dev/null) || _devissue_pr_json=""
+    _devissue_head=$(printf '%s' "$_devissue_pr_json" \
+        | jq -r '"\(.headRepositoryOwner.login) \(.headRefName)"' 2>/dev/null) || true
+    export DEV_SUBJECT=$(printf '%s' "$_devissue_pr_json" | jq -r '.title // empty' 2>/dev/null) || true
     _devissue_head_ref="${_devissue_head#* }"
     _devissue_head_owner="${_devissue_head%% *}"
     if [[ -n "$_devissue_head_ref" ]]; then
