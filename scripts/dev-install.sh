@@ -359,6 +359,15 @@ source "$(dirname "$0")/dev-common.sh"
 _dev_ensure_ghcr_auth
 echo "GHCR authentication OK."
 
+# Private per-PR review store on your account. dev review carries review notes
+# across a PR's pushes by storing them here; dev delete pushes to it and dev sync
+# prunes it. Host-side only — the container and proxy never touch it. See README.
+case "$(_dev_reviews_ensure_repo)" in
+    exists)  echo "Review store repo already exists: ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" ;;
+    created) echo "Created private review store repo: ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" ;;
+    *)       echo "WARNING: could not create ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO} — create it manually and keep it private." >&2 ;;
+esac
+
 echo "Pulling dev image (first time may take a few minutes)..."
 podman pull --policy missing "$DEV_IMAGE"
 echo "Dev image ready."

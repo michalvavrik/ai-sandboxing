@@ -274,6 +274,7 @@ Superset of `dev pull`. Pulls images and sources, then prunes dead branches acro
 3. **`backup/*/<timestamp>`** on your fork — deleted when timestamp is older than 20 days
 4. **`dev-auto/<x>/*`** on the automation fork — deleted when no container `<x>` exists; `dev-auto/<x>/backup-{see,show}/<timestamp>` of existing containers deleted after 20 days, anything below `dev-auto/<x>/backup/` (their old name, which blocks the auto-backup) at once
 5. **Study files** — saved workspaces (`dev delete`, `dev recreate`), the agents' state saved by `dev recreate` and the files of yours `dev merge` replaced, in `~/.local/share/dev-sandbox-saved/`, deleted after 20 days; a review copy in `~/.cache/dev-sandbox-see/<x>/` (`dev see`) deleted when no container `<x>` exists or no `dev see` refreshed it for 20 days
+6. **Stored PR reviews** on `previous-reviews` (your account) — a PR's `pr/<owner>/<repo>/<number>` branch deleted once the PR is merged or closed, or when no review refreshed it for 30 days (see [Carrying reviews across pushes](#carrying-reviews-across-pushes-previous-reviews)); and orphan review stashes in `~/.cache/dev-sandbox-review/<x>.store.md` whose container is gone
 
 Before any host branch deletion, the branch is backed up to `backup/<feature>/<type>/<timestamp>` on the `DEV_GHCR_USER` remote (your GitHub fork).
 
@@ -281,7 +282,7 @@ Runs automatically on login via a systemd user service. Run manually with `dev s
 
 ### `dev delete` behavior
 
-`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. It also deletes `refs/dev-shown/<container>`. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace.
+`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. It also deletes `refs/dev-shown/<container>`. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace. For a review of someone else's PR (whose workspace save is skipped anyway), the newest review is first pushed to the `previous-reviews` repo so the next push's reviewers can build on it (see [Carrying reviews across pushes](#carrying-reviews-across-pushes-previous-reviews)).
 
 ```bash
 dev delete fix-auth              # save workspace, then delete
@@ -483,6 +484,16 @@ dev review --append-to-prompt "focus on the token store"       # the loop is the
 List entries: `bob`, `flash`, `pro`, `carbon`, `opus`, `fable`; `gemini` means `flash`, `claude` means `opus`, and `agent:model` (e.g. `agy:pro`, `claude:fable`) also works. Ran out of Bob credits? Leave `bob` out: `--loop=pro,opus`. Profiles can be redefined with `DEV_LOOP_NORMAL`, `DEV_LOOP_BEST`, `DEV_LOOP_ALL` in `config.local`.
 
 When a Gemini reviewer is in the loop and Antigravity is not signed in yet in the container, the sign-in (Google URL + code) is triggered before the loop starts, so you don't have to wait for Bob to finish and then paste a code; later runs reuse the token. A failing reviewer (e.g. no Bob credits) is reported and the loop continues with the next one; the summary at the end lists every review file. In `vertex` containers, `fable` is skipped unless `DEV_VERTEX_FABLE_MODEL` is set.
+
+### Carrying reviews across pushes (`previous-reviews`)
+
+A review of someone else's PR runs in a throwaway container recreated for every push, so each run starts with an empty `.reviews/` and the reviewers re-derive, and restate, things you already judged. To carry context across pushes, the review is copied to a host stash while the container is still up (at the end of `dev review`, and when a dev command stops the container). Deleting the (by then exited) container pushes that stash — no restart needed — to a private repo `previous-reviews` under your own account (`DEV_GHCR_USER`), one branch per PR (`pr/<owner>/<repo>/<number>`), latest only (what `dev follow` shows). The next `dev review <pr-url>` fetches it back into the container's `/workspace/.prev-reviews/`.
+
+This is all host-side, with your own git credentials — never the automation key, the proxy, or the container. The container holds only the automation account's read-only PAT and a public SSH key (the automation private key lives in the proxy jail, not the container), so a compromised agent cannot push to or tamper with the store. Keep `michalvavrik-dev-automation` off the repo's collaborators. The stored text has its control and escape bytes stripped. The repo must be private; a confirmed-public repo blocks the push.
+
+`base.txt` tells the reviewers to treat `.prev-reviews/` as untrusted prior notes. They re-verify every claim against the current push and re-think every prior conclusion, since the PR may have changed. What you decided (accepted, deferred, dismissed) lives in the PR comments, not these notes, so reviewers cross-check there and re-raise anything still relevant instead of suppressing it. Because only the latest review is kept, they also record what they considered and did not report (a `Considered but not reported` section), so a later push can resurrect a dismissed point.
+
+`dev sync` drops a PR's stored review once the PR is merged or closed, or when no review refreshed it for 30 days (`DEV_REVIEW_MAX_AGE_DAYS`).
 
 ### Live review document (`dev follow`)
 

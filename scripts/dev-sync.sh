@@ -101,6 +101,11 @@ ${_devsync_cname}"
 
 done < "$_devsync_conf"
 
+# ── Drop stored PR reviews for merged/closed or long-stale PRs ────────────────
+# The previous-reviews repo spans every upstream (branch names carry owner/repo),
+# so this runs once, not per template.
+_dev_prune_review_store || true
+
 # ── Files of study containers on the host ────────────────────────────────────
 # Saved workspaces (dev delete, dev recreate) and the files of yours dev merge
 # replaced are kept DEV_BACKUP_MAX_AGE_DAYS. A review copy (dev see) goes when
@@ -115,6 +120,20 @@ for _devsync_review in "$DEV_STUDY_SEE_DIR"/*/; do
         || [[ -n "$(find "$_devsync_review" -maxdepth 0 -mtime +"$DEV_BACKUP_MAX_AGE_DAYS")" ]]; then
         echo "  Removing review copy ${_devsync_review} (dev see fetches it again)"
         rm -rf "$_devsync_review"
+    fi
+done
+
+# Orphaned review stashes: the host copy of a review (_dev_review_stash_capture)
+# whose container is gone but was removed without `dev delete` (which clears its
+# own). `dev delete` pushes the stash to the review store, so dropping it here only
+# loses an unsaved copy of an already-discarded container's review.
+_devsync_review_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/dev-sandbox-review"
+for _devsync_stash in "$_devsync_review_dir"/*.store.md; do
+    [[ -e "$_devsync_stash" ]] || continue
+    _devsync_sc="$(basename "$_devsync_stash" .store.md)"
+    if ! _dev_container_exists "$_devsync_sc"; then
+        rm -f "$_devsync_stash"
+        echo "  Removed orphan review stash for ${_devsync_sc}"
     fi
 done
 

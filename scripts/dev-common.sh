@@ -1355,6 +1355,9 @@ _dev_stop_if_was_stopped() {
         # bounded disk yet — such as the git files a dev command just wrote.
         # Flush first; a plain `sync` needs no privileges.
         _dev_ssh_cmd "$_dev_name" sync </dev/null 2>/dev/null || true
+        # Copy out a PR review while the container is still up, so `dev delete` can
+        # save it later without restarting the container (no-op for others).
+        _dev_review_stash_capture "$_dev_name" || true
         podman stop "$_dev_name" >/dev/null
         _dev_maybe_stop_proxy "$_dev_name" || true
     fi
@@ -1781,6 +1784,257 @@ _dev_prune_automation_fork() {
             git -C "$_dev_src_dir" push -q "$_dev_url" --delete "${_dev_delete[@]}" \
             || echo "WARNING: could not delete some branches on ${DEV_AUTOMATION_USER}/${_dev_repo}" >&2
     fi
+}
+
+# ── Per-PR review store (the previous-reviews repo) ──────────────────────────
+# A review of someone else's PR runs in a throwaway container recreated for each
+# push, so every run starts with an empty .reviews/ and the reviewers re-derive
+# (and often restate) things you already judged. To carry context across pushes,
+# the review is copied out to a host stash while the container is up (end of
+# `dev review`, or when a dev command stops it); `dev delete` pushes that stash to
+# a PRIVATE repo under your own account, one branch per PR; the next
+# `dev review <pr-url>` fetches it back into the container's .prev-reviews/ for the
+# agents to read as untrusted prior notes, re-verified against the new push.
+# `dev sync` drops a PR's branch once the PR is merged or closed, or when no
+# review has refreshed it for DEV_REVIEW_MAX_AGE_DAYS.
+#
+# The store is under DEV_GHCR_USER (you), reached with your own host git
+# credentials — never the automation key, never the proxy, never the container.
+# The container holds only the automation account's read-only PAT and a public
+# SSH key (the automation private key lives in the proxy jail, see _dev_run_proxy),
+# so a compromised agent cannot push to or tamper with the store. Keep the
+# automation account off the repo's collaborators.
+readonly DEV_REVIEWS_REPO="previous-reviews"
+readonly DEV_REVIEW_MAX_AGE_DAYS=30
+
+# SSH URL of the store, under your account, pushed/fetched with your default host
+# git identity (no GIT_SSH_COMMAND override — not the automation key).
+_dev_reviews_repo_url() {
+    echo "git@github.com:${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}.git"
+}
+
+# Host-side copy of a container's latest review, captured while the container is up
+# so `dev delete` can push it without restarting the by-then-exited container.
+_dev_review_stash_path() {
+    echo "${XDG_CACHE_HOME:-${HOME}/.cache}/dev-sandbox-review/${1}.store.md"
+}
+
+# The branch that holds a PR's carried-over review: pr/<owner>/<repo>/<number>.
+_dev_review_store_ref() {
+    echo "pr/${1}/${2}/${3}"
+}
+
+# Parse a store ref — bare, or with any refs/heads/ or refs/remotes/<x>/ prefix —
+# into "owner<TAB>repo<TAB>number". Non-zero, no output, when it is not one.
+_dev_review_parse_ref() {
+    [[ "$1" =~ (^|/)pr/([^/]+)/([^/]+)/([0-9]+)$ ]] || return 1
+    printf '%s\t%s\t%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+}
+
+# Neutralise a review before it is stored or fed to the next agent: drop control
+# and escape bytes so a crafted review cannot drive a terminal, but keep tab and
+# newline and leave UTF-8 (the cards' box-drawing) untouched. stdin -> stdout.
+_dev_sanitize_review_text() {
+    LC_ALL=C tr -d '\000-\010\013-\037\177'
+}
+
+# Whether `dev sync` should drop a stored PR review. A merged or closed PR goes
+# at once; an open PR, or one whose state could not be read (UNKNOWN), is kept
+# until its last review is older than <max-age-seconds>. Echoes delete | keep.
+_dev_review_prune_decision() {
+    local _state="${1^^}" _age="$2" _max="$3"
+    case "$_state" in
+        MERGED|CLOSED) echo "delete"; return 0 ;;
+    esac
+    if (( _age > _max )); then echo "delete"; else echo "keep"; fi
+}
+
+# Print the newest review in the container's .reviews/ — exactly what `dev follow`
+# shows (newest *.md by mtime) — to stdout. Non-zero, no output, when none.
+_dev_review_newest_in_container() {
+    local _name="$1" _remote
+    _remote='f=$(find /workspace/.reviews -name "*.md" -printf "%T@ %p\n" 2>/dev/null | sort -rn | head -1); p=${f#* }; [ -n "$p" ] && [ -f "$p" ] && cat "$p"'
+    ssh -q "$_name" "$_remote" </dev/null 2>/dev/null
+}
+
+# Copy a PR-review container's newest review out to the host stash while it is
+# still running (called at the end of `dev review` and before a dev command stops
+# the container). The content is sanitised here, once. No-op for non-PR-review
+# containers or when there is no review yet. Best-effort.
+_dev_review_stash_capture() {
+    local _name="$1" _stash _dir _content
+    _dev_container_is_pr_review "$_name" || return 0
+    _content=$(_dev_review_newest_in_container "$_name") || return 0
+    [[ -n "${_content//[[:space:]]/}" ]] || return 0
+    _stash=$(_dev_review_stash_path "$_name")
+    _dir=$(dirname "$_stash")
+    mkdir -p "$_dir" || return 0
+    printf '%s\n' "$_content" | _dev_sanitize_review_text > "$_stash"
+}
+
+# Visibility of the store via the host gh (authed as you, so it can read your own
+# repo): private | public | unknown. Only a confirmed-public repo blocks a push.
+_dev_reviews_private_state() {
+    local _priv
+    _priv=$(gh repo view "${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" --json isPrivate --jq '.isPrivate' 2>/dev/null) || _priv=""
+    case "$_priv" in
+        true)  echo private ;;
+        false) echo public ;;
+        *)     echo unknown ;;
+    esac
+}
+
+# Ensure the private review store repo exists on your account. Host-side and
+# idempotent; `dev install` calls it so a fresh machine needs no manual setup.
+# Echoes: exists | created | failed.
+_dev_reviews_ensure_repo() {
+    if gh repo view "${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" >/dev/null 2>&1; then
+        echo exists
+        return 0
+    fi
+    if gh repo create "${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" --private \
+        --description "dev-sandbox: per-PR review notes carried across pushes" >/dev/null 2>&1; then
+        echo created
+        return 0
+    fi
+    echo failed
+    return 1
+}
+
+# Push a PR's captured review (the host stash) to the store, one branch per PR,
+# latest only (force-pushed). Reads the host stash, so it never restarts the
+# (by now exited) container. Entirely host-side with your own git credentials: the
+# container and the proxy are not involved. Scope: a review of someone else's PR.
+# Best-effort — it never blocks `dev delete`. Removes the stash afterwards.
+_dev_review_store_push() {
+    local _name="$1" _tkey _owner _repo _number _stash _content _ref _url _tmp _rc
+    _dev_container_is_pr_review "$_name" || return 0
+    _stash=$(_dev_review_stash_path "$_name")
+    # If nothing was captured but the container happens to still be running, grab it
+    # now (no restart). If it is stopped and there is no stash, skip — never restart
+    # a container just to read its review (you never delete from inside one).
+    if [[ ! -s "$_stash" ]] && _dev_container_running "$_name"; then
+        _dev_review_stash_capture "$_name" || true
+    fi
+    [[ -s "$_stash" ]] || return 0
+    _tkey=$(_dev_container_template_key "$_name")
+    _number=$(_dev_container_pr_number "$_name")
+    _owner="${_tkey%%/*}"
+    _repo="${_tkey#*/}"
+    [[ -n "$_owner" && -n "$_repo" && "$_number" =~ ^[0-9]+$ ]] || return 0
+    _content=$(cat "$_stash" 2>/dev/null) || _content=""
+    [[ -n "${_content//[[:space:]]/}" ]] || { rm -f "$_stash"; return 0; }
+
+    if [[ "$(_dev_reviews_private_state)" == public ]]; then
+        echo "WARNING: ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO} is PUBLIC — refusing to save the review there. Make it private." >&2
+        return 0
+    fi
+
+    _ref=$(_dev_review_store_ref "$_owner" "$_repo" "$_number")
+    _url=$(_dev_reviews_repo_url)
+    _tmp=$(mktemp -d)
+    _rc=0
+    (
+        cd "$_tmp" || exit 1
+        git init -q
+        cp "$_stash" previous-review.md   # already sanitised at capture
+        git add previous-review.md
+        git -c user.name="dev-sandbox" -c user.email="dev-sandbox@localhost" \
+            commit -q -m "review ${_owner}/${_repo} PR ${_number}"
+        git push -q -f "$_url" "HEAD:refs/heads/${_ref}"
+    ) || _rc=$?
+    rm -rf "$_tmp"
+    if (( _rc == 0 )); then
+        echo "Saved this PR's review to ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO} (${_ref})."
+    else
+        echo "WARNING: could not save the review to ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO} — skipped" >&2
+    fi
+    rm -f "$_stash"
+    return 0
+}
+
+# Fetch a PR's stored review from the store; print it to stdout. Non-zero, no
+# output, when there is none. Host-side, your own git credentials.
+_dev_review_store_fetch() {
+    local _owner="$1" _repo="$2" _number="$3" _ref _url _tmp _content
+    _ref=$(_dev_review_store_ref "$_owner" "$_repo" "$_number")
+    _url=$(_dev_reviews_repo_url)
+    _tmp=$(mktemp -d)
+    _content=""
+    if git -C "$_tmp" init -q \
+        && git -C "$_tmp" fetch -q --depth 1 "$_url" "refs/heads/${_ref}" 2>/dev/null; then
+        _content=$(git -C "$_tmp" show FETCH_HEAD:previous-review.md 2>/dev/null) || _content=""
+    fi
+    rm -rf "$_tmp"
+    [[ -n "$_content" ]] || return 1
+    printf '%s\n' "$_content"
+}
+
+# Carry a PR's stored review into a freshly set-up PR-review container, as
+# .prev-reviews/previous-review.md, for the reviewers to read as untrusted prior
+# notes (see configs/review-prompts/base.txt). Host-side fetch + scp; the content
+# is re-sanitised on the way in. Best-effort — it never fails the review.
+_dev_review_inject() {
+    local _name="$1" _tkey _owner _repo _number _content _tmp
+    _dev_container_is_pr_review "$_name" || return 0
+    _tkey=$(_dev_container_template_key "$_name")
+    _number=$(_dev_container_pr_number "$_name")
+    _owner="${_tkey%%/*}"
+    _repo="${_tkey#*/}"
+    [[ -n "$_owner" && -n "$_repo" && "$_number" =~ ^[0-9]+$ ]] || return 0
+
+    _content=$(_dev_review_store_fetch "$_owner" "$_repo" "$_number") || return 0   # none stored
+    _dev_wait_ssh "$_name" || return 0
+
+    _tmp=$(mktemp)
+    printf '%s\n' "$_content" | _dev_sanitize_review_text > "$_tmp"
+    if ssh -q "$_name" "mkdir -p /workspace/.prev-reviews && { grep -qxF '.prev-reviews' /workspace/.git/info/exclude 2>/dev/null || echo '.prev-reviews' >> /workspace/.git/info/exclude; }" </dev/null 2>/dev/null \
+        && scp -q "$_tmp" "${_name}:/workspace/.prev-reviews/previous-review.md" 2>/dev/null; then
+        echo "Carried this PR's previous review into .prev-reviews/ for the reviewers."
+    fi
+    rm -f "$_tmp"
+    return 0
+}
+
+# Drop stored PR reviews nothing needs any more: the PR is merged or closed, or
+# no review has refreshed it for DEV_REVIEW_MAX_AGE_DAYS. Runs from `dev sync`,
+# host-side with your own git credentials. One batched shallow fetch gives every
+# branch's tip date; gh gives each PR's state (a gh failure never deletes on merge
+# grounds — only the age catch-all applies then).
+_dev_prune_review_store() {
+    local _url _tmp _now _max _parsed _owner _repo _number _state _age _date _ref _decision
+    local _delete=()
+    _url=$(_dev_reviews_repo_url)
+    _now=$(date +%s)
+    _max=$(( DEV_REVIEW_MAX_AGE_DAYS * 86400 ))
+    _tmp=$(mktemp -d)
+
+    if ! git -C "$_tmp" init -q \
+        || ! git -C "$_tmp" fetch -q --depth 1 "$_url" '+refs/heads/pr/*:refs/remotes/rev/pr/*' 2>/dev/null; then
+        rm -rf "$_tmp"
+        return 0   # empty or unreachable store — nothing to prune
+    fi
+
+    echo "Pruning stored PR reviews in ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}..."
+    while read -r _date _ref; do
+        [[ -n "$_ref" && -n "$_date" ]] || continue
+        _parsed=$(_dev_review_parse_ref "$_ref") || continue
+        IFS=$'\t' read -r _owner _repo _number <<< "$_parsed"
+        _state=$(gh pr view "$_number" --repo "${_owner}/${_repo}" --json state --jq '.state' 2>/dev/null) || _state="UNKNOWN"
+        [[ -n "$_state" ]] || _state="UNKNOWN"
+        _age=$(( _now - _date ))
+        _decision=$(_dev_review_prune_decision "$_state" "$_age" "$_max")
+        if [[ "$_decision" == delete ]]; then
+            echo "  ${_owner}/${_repo} PR ${_number} — ${_state}, $(( _age / 86400 ))d since last review — deleting"
+            _delete+=("refs/heads/$(_dev_review_store_ref "$_owner" "$_repo" "$_number")")
+        fi
+    done < <(git -C "$_tmp" for-each-ref --format='%(committerdate:unix) %(refname)' 'refs/remotes/rev/' 2>/dev/null)
+
+    if (( ${#_delete[@]} > 0 )); then
+        git -C "$_tmp" push -q "$_url" --delete "${_delete[@]}" 2>/dev/null \
+            || echo "WARNING: could not delete some stored reviews in ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO}" >&2
+    fi
+    rm -rf "$_tmp"
 }
 
 # ── Branch lifecycle functions ────────────────────────────────────────────────

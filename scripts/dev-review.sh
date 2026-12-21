@@ -257,6 +257,15 @@ fi
 
 _dev_ensure_running "$_devreview_name"
 
+# For `dev review <pr-url>` on a review of someone else's PR, carry that PR's
+# previous review (saved when an earlier push's container was deleted) into
+# .prev-reviews/ so the reviewers can build on it instead of starting from
+# scratch. Only on the URL path — a plain `dev review <container>` or a follow-up
+# in an existing container does not re-inject. No-op for non-PR-review containers.
+if [[ "$_devreview_positional" =~ ^https?:// ]]; then
+    _dev_review_inject "$_devreview_name" || true
+fi
+
 # Title the terminal tab with the PR under review for the duration of the run.
 trap '_dev_reset_terminal_title' EXIT
 _dev_set_terminal_title "$_devreview_name"
@@ -523,6 +532,10 @@ if (( _devreview_total > 1 )); then
     done
 fi
 
+# Copy the review out to the host while the container is still up, so a later
+# `dev delete` can save it to the review store without restarting the (by then
+# exited) container. No-op for non-PR-review containers.
+_dev_review_stash_capture "$_devreview_name" || true
 _dev_stop_if_was_stopped "$_devreview_name"
 
 (( _devreview_failed == 0 ))

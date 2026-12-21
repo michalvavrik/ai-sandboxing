@@ -15,6 +15,7 @@ for _devdel_arg in "$@"; do
             echo "in-review/* branches are not touched. --dont-sync skips the sync."
             echo "A PR-review container (a review of someone else's PR) skips the save and backup"
             echo "automatically: its workspace is disposable and your in-review/* work is untouched."
+            echo "Its newest review is pushed to the ${DEV_REVIEWS_REPO} repo first, for the next push's reviewers."
             echo "A study container's workspace is saved to ${DEV_STUDY_SAVE_DIR}/<name>-<timestamp>-*.tar.gz"
             echo "instead (kept ${DEV_BACKUP_MAX_AGE_DAYS} days); --dont-sync skips that too."
             exit 0
@@ -40,6 +41,11 @@ _dev_container_is_study "$_devdel_name" && _devdel_study=true
 # A review of someone else's PR has no state worth keeping: skip the save and backup.
 _devdel_pr_review=false
 _dev_container_is_pr_review "$_devdel_name" && _devdel_pr_review=true
+
+# Save this PR's review to the previous-reviews repo before the container goes, so
+# the next push's reviewers can build on it (host-side push, see
+# _dev_review_store_push). No-op for non-PR-review containers; never blocks delete.
+_dev_review_store_push "$_devdel_name" || true
 
 # A study container's workspace exists nowhere else (no git branch): save it
 # to a tarball first, and do not delete when that fails (--dont-sync does).
