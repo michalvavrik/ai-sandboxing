@@ -1116,9 +1116,10 @@ _dev_create_container() {
             _dev_volumes+=(-v "${DEV_KEYS_DIR}/${_dev_keyfile}:/opt/dev-keys/${_dev_keyfile}:ro")
     done
 
-    # Bob Shell API key via podman secret (never mounted as a file)
+    # Bob Shell API key via podman secret (never mounted as a file).
+    # DEV_BOB_SECRET=off leaves it out, for containers that never run Bob.
     local _dev_bob_secret=()
-    if podman secret inspect bob-api-key &>/dev/null; then
+    if [[ "${DEV_BOB_SECRET:-on}" != off ]] && podman secret inspect bob-api-key &>/dev/null; then
         _dev_bob_secret=(--secret bob-api-key,mode=0400)
     fi
 

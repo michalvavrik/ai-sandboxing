@@ -30,6 +30,8 @@ body { margin: 0 auto; max-width: 56rem; padding: 1.5rem 1.25rem 4rem;
   font-size: 13px; color: color-mix(in srgb, CanvasText 70%, transparent); }
 .menu a.current { background: color-mix(in srgb, CanvasText 12%, transparent);
   color: CanvasText; font-weight: 600; }
+.menu .latest { font-size: 11px; padding: 0 .3rem; border-radius: .3rem;
+  background: color-mix(in srgb, LinkText 20%, transparent); color: CanvasText; }
 h1 { font-size: 1.5rem; margin: .5rem 0 1.5rem; }
 h2 { font-size: 1.05rem; margin: 2rem 0 .5rem;
   padding-bottom: .3rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent); }
@@ -226,9 +228,15 @@ def render_day_html(day: str, gist: dict, items_by_id: dict,
         "<body>",
         '<nav class="menu">',
     ]
-    for d in menu_days:
+    for i, d in enumerate(menu_days):
         current = ' class="current"' if d == day else ""
-        out.append(f'<a href="day-{html_escape(d)}.html"{current}>{html_escape(d)}</a>')
+        # The newest day links index.html, so following it always lands on whatever
+        # day is newest at that moment rather than a fixed day.
+        if i == 0:
+            out.append(f'<a href="index.html"{current}>{html_escape(d)}'
+                       ' <span class="latest">latest</span></a>')
+        else:
+            out.append(f'<a href="day-{html_escape(d)}.html"{current}>{html_escape(d)}</a>')
     out.append("</nav>")
     out.append(f"<h1>Digest — {html_escape(day)}</h1>")
 

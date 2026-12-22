@@ -444,7 +444,8 @@ _dn_ensure_sandbox() {
     echo "Creating digest sandbox '${_DN_CONTAINER}' (study + --pi)..."
     local rc=0
     _dev_lock_shared
-    DEV_PI_OVERRIDE=on _dev_create_container "$_DN_CONTAINER" "study/digest" || rc=$?
+    # No Bob key: the sandbox reads untrusted public text and never runs Bob.
+    DEV_PI_OVERRIDE=on DEV_BOB_SECRET=off _dev_create_container "$_DN_CONTAINER" "study/digest" || rc=$?
     _dev_lock_release
     if (( rc != 0 )); then
         echo "warn: could not create the digest sandbox — rendering from titles." >&2
