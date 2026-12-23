@@ -12,6 +12,24 @@
 
 _DEV_SHELL_INIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# shellcheck disable=SC1091
+source "${_DEV_SHELL_INIT_DIR}/dev-pane.sh"
+
+# Opened from a terminal with a current container (see dev-pane.sh): take it over.
+if [[ "$PWD" =~ ^"${_DEV_PANES_DIR}"/[0-9]+\.([^/]+)$ ]]; then
+    DEV_LAST_CONTAINER="${BASH_REMATCH[1]}"
+    # Without OLDPWD, `cd -` does not lead back to the symlink.
+    builtin cd "$(readlink "$PWD")" && unset OLDPWD
+fi
+
+_dev_pane_prompt() {
+    [[ -n "${DEV_LAST_CONTAINER:-}" ]] || return 0
+    # Ghostty's own prompt hook runs next. It reports the plain directory unless this
+    # variable says that it already did.
+    _dev_pane_report $$ "$DEV_LAST_CONTAINER" && _ghostty_last_reported_cwd="$PWD"
+}
+[[ " ${PROMPT_COMMAND[*]:-} " == *" _dev_pane_prompt "* ]] || PROMPT_COMMAND+=(_dev_pane_prompt)
+
 dev() {
     # shellcheck disable=SC1091
     source "${_DEV_SHELL_INIT_DIR}/dev.sh" "$@"

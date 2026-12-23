@@ -56,8 +56,9 @@ _dev_usage() {
     echo "                 kept on the host (default: DEV_PI from config.local, else off)"
     echo ""
     echo "The container a command works with is remembered. After 'dev new foo' or 'dev enter foo',"
-    echo "'dev see', 'dev review', 'dev cp' ... apply to foo in that terminal, and a new terminal or"
-    echo "split falls back to that last-used container. 'dev use bar' switches; 'dev delete foo' clears it."
+    echo "'dev see', 'dev review', 'dev cp' ... apply to foo in that terminal and in every Ghostty split,"
+    echo "tab or window you then open from it. Any other new terminal falls back to the container used"
+    echo "last in any terminal. 'dev use bar' switches; 'dev delete foo' clears it."
 }
 
 # Run a subcommand script. _DEV_SHELL_PID lets the script report the container

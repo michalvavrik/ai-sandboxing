@@ -11,6 +11,7 @@ if [[ ! -f "${DEV_BASE_DIR}/config.local" ]]; then
     exit 1
 fi
 source "${DEV_BASE_DIR}/config.local"
+source "${DEV_SCRIPTS_DIR}/dev-pane.sh"
 
 readonly DEV_AUTOMATION_USER DEV_AUTOMATION_EMAIL DEV_AUTOMATION_NAME
 readonly DEV_GHCR_USER DEV_IMAGE DEV_SOURCES_DIR
@@ -494,10 +495,9 @@ _dev_run_dir() {
 
 # Report the container a command works with. dev.sh reads the per-shell file
 # (dev-last-container.<shell pid>) after each command to update
-# DEV_LAST_CONTAINER in the calling shell; the global file lets a later command —
-# including one in a fresh shell or terminal split — resume the same container
-# (see _dev_last_container_global). Tab completion sets _DEV_NO_REMEMBER so it
-# never changes state.
+# DEV_LAST_CONTAINER in the calling shell; the global file lets a shell without a
+# container of its own resume the same one (see _dev_last_container_global). Tab
+# completion sets _DEV_NO_REMEMBER so it never changes state.
 _dev_remember_container() {
     local _dev_name="${1:-}"
     [[ -z "$_dev_name" || -n "${_DEV_NO_REMEMBER:-}" ]] && return 0
@@ -505,12 +505,15 @@ _dev_remember_container() {
     echo "$_dev_name" > "${_dev_run}/dev-last-container" 2>/dev/null || true
     if [[ -n "${_DEV_SHELL_PID:-}" ]]; then
         echo "$_dev_name" > "${_dev_run}/dev-last-container.${_DEV_SHELL_PID}" 2>/dev/null || true
+        # For panes opened while the command still runs. On the tty: callers capture stdout.
+        _dev_pane_report "$_DEV_SHELL_PID" "$_dev_name" 2>/dev/null >/dev/tty || true
     fi
 }
 
 # The container remembered across shells, echoed only when it still exists, so a
-# fresh shell (a new terminal split) resumes the last-used container with no
-# `dev use`. Empty when the pointer is missing or the container is gone.
+# shell that took none over from another terminal (see dev-pane.sh) resumes the
+# last-used container with no `dev use`. Empty when the pointer is missing or the
+# container is gone.
 _dev_last_container_global() {
     local _dev_file _dev_name
     _dev_file="$(_dev_run_dir)/dev-last-container"
@@ -2292,9 +2295,8 @@ _dev_resolve_project_container() {
         return 0
     fi
 
-    # A fresh shell (new terminal split) has no DEV_LAST_CONTAINER; fall back to the
-    # cross-shell pointer. The cwd-belongs check below still gates which project it
-    # may apply to, so this never crosses a container into the wrong directory.
+    # A shell without DEV_LAST_CONTAINER falls back to the cross-shell pointer. The
+    # cwd check below still applies, but accepts a container bound to no directory.
     _dev_last="${DEV_LAST_CONTAINER:-$(_dev_last_container_global)}"
     [[ -n "$_dev_last" ]] && ! _dev_container_exists "$_dev_last" && _dev_last=""
     for _dev_c in "$_dev_last" "$_dev_fallback"; do
