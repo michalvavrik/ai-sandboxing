@@ -13,6 +13,7 @@
 #       branch on your fork. Then delete the container (--keep leaves it).
 #   open [name]
 #       Open the backport PR from a backport container (deterministic, no agent).
+#       The commit keeps the original author, with you as the committer.
 #   list
 #       List the open PRs you authored for the current project.
 #
@@ -31,7 +32,40 @@ Usage: dev pr <subcommand>
 EOF
 }
 
-# ── dev pr open (backport PR opener — unchanged behaviour) ────────────────────
+# ── dev pr open (backport PR opener) ──────────────────────────────────────────
+# Print the message of the backport commit: <title>, the bodies of the container's
+# commits in <range>, the commits they were cherry-picked from (<merge_commit> when
+# they name none) and your sign-off. <issue> is the URL of the issue the original PR
+# closes, or empty. With <closes> "yes" the message always links it.
+# Usage: _devpr_commit_message <src_dir> <range> <title> <repo_key> <issue> <closes> <merge_commit>
+_devpr_commit_message() {
+    local _src="$1" _range="$2" _title="$3" _key="$4" _issue="$5" _closes="$6" _merge_commit="$7"
+    local _name _email _sign _body _picks
+    local _pick_re='^[[:space:]]*\(?cherry[ -]picked from commit '
+    _name=$(git -C "$_src" config user.name) || true
+    _email=$(git -C "$_src" config user.email) || true
+    _sign="Signed-off-by: ${_name} <${_email}>"
+    # A cherry-pick committed without an editor keeps its "# Conflicts:" comment.
+    _body=$(git -C "$_src" log --reverse --format='%b%n' "$_range" \
+        | sed -E '/^[[:space:]]*co-authored-by:/Id' \
+        | _dev_drop_automation -e "$DEV_AUTOMATION_USER" \
+        | git -C "$_src" stripspace --strip-comments)
+    if [[ -n "$_issue" ]]; then
+        # Restore the issue link that dev-git-sanitize.sh turned into text.
+        _body=$(sed -E "s#(${_key} )?\bissue ${_issue##*/}\b#${_issue}#g" <<< "$_body")
+    fi
+    _picks=$(grep -iE "$_pick_re" <<< "$_body") || _picks="(cherry picked from commit ${_merge_commit})"
+    {
+        printf '%s\n\n' "$_title"
+        # GitHub's merge commits repeat the PR title in their body.
+        grep -viE "$_pick_re" <<< "$_body" | grep -vxF -e "$_sign" -e "${_title#\[*\] }" || true
+        if [[ "$_closes" == "yes" && -n "$_issue" && ! "$_body" =~ "$_issue"([^0-9]|$) ]]; then
+            printf '\ncloses: %s\n' "$_issue"
+        fi
+        printf '\n%s\n%s\n' "$_picks" "$_sign"
+    } | git stripspace
+}
+
 _devpr_open() {
     local _devpr_name_arg="" _devpr_arg
     for _devpr_arg in "$@"; do
@@ -82,6 +116,14 @@ _devpr_open() {
         return 1
     fi
 
+    # gh opens the PR as the account it is logged in as.
+    local _devpr_login
+    _devpr_login=$(gh api user --jq .login 2>/dev/null) || _devpr_login=""
+    if [[ "${_devpr_login,,}" != "${DEV_GHCR_USER,,}" ]]; then
+        echo "Error: gh is logged in as '${_devpr_login:-nobody}', but ${DEV_GHCR_USER} must open the PR (see gh auth switch)" >&2
+        return 1
+    fi
+
     _dev_ensure_running "$_devpr_name"
 
     # Bring the container's ported change to the host (container pushes to the
@@ -95,8 +137,9 @@ _devpr_open() {
     fi
     _dev_ensure_automation_remote "$_devpr_src" "$_devpr_repo"
     git -C "$_devpr_src" fetch "$DEV_AUTOMATION_REMOTE" "$_devpr_agent_branch"
-    local _devpr_tree
-    _devpr_tree=$(git -C "$_devpr_src" rev-parse --verify 'FETCH_HEAD^{tree}')
+    local _devpr_tip _devpr_tree
+    _devpr_tip=$(git -C "$_devpr_src" rev-parse --verify 'FETCH_HEAD^{commit}')
+    _devpr_tree=$(git -C "$_devpr_src" rev-parse --verify "${_devpr_tip}^{tree}")
 
     # Parent = the maintenance-branch commit the agent worked from (.base), an ancestor
     # of the fetched change, so the PR's diff is exactly the backport.
@@ -114,12 +157,28 @@ _devpr_open() {
     fi
 
     # Title and body from the original PR plus the project convention.
-    local _devpr_title
-    _devpr_title=$(gh pr view "$_devpr_pr" --repo "$_devpr_key" --json title --jq '.title' 2>/dev/null) || _devpr_title=""
-    if [[ -z "$_devpr_title" ]]; then
-        echo "Error: could not read the title of PR #${_devpr_pr} from ${_devpr_key}" >&2
+    local -a _devpr_meta=()
+    mapfile -t _devpr_meta < <(gh pr view "$_devpr_pr" --repo "$_devpr_key" \
+        --json title,mergeCommit --jq '.title, (.mergeCommit.oid // "")' 2>/dev/null)
+    local _devpr_title="${_devpr_meta[0]:-}" _devpr_merge_commit="${_devpr_meta[1]:-}"
+    if [[ -z "$_devpr_title" || -z "$_devpr_merge_commit" ]]; then
+        echo "Error: could not read the title and merge commit of PR #${_devpr_pr} from ${_devpr_key}" >&2
         return 1
     fi
+    # The author is that of the original PR's first commit, as when git squashes. The
+    # container's commits do not tell: the agent may have committed as the automation account.
+    local _devpr_authors _devpr_an _devpr_ae _devpr_adate _devpr_alogin
+    _devpr_authors=$(gh api --paginate "repos/${_devpr_key}/pulls/${_devpr_pr}/commits?per_page=100" \
+        --jq '.[] | [.commit.author.name, .commit.author.email, .commit.author.date, .author.login // ""] | join("\u001f")' \
+        2>/dev/null) || _devpr_authors=""
+    if [[ -z "$_devpr_authors" ]]; then
+        echo "Error: could not read the commits of PR #${_devpr_pr} from ${_devpr_key}" >&2
+        return 1
+    fi
+    IFS=$'\x1f' read -r _devpr_an _devpr_ae _devpr_adate _devpr_alogin \
+        <<< "$(_dev_drop_automation -e "$DEV_AUTOMATION_USER" <<< "$_devpr_authors")"
+    # Your own change gets your host identity, whatever address you used then.
+    [[ "${_devpr_alogin,,}" != "${DEV_GHCR_USER,,}" ]] || _devpr_an=""
     local _devpr_full_title="[${_devpr_version}] ${_devpr_title}"
     local _devpr_body="* backports: ${_devpr_source_url}"
     if [[ "$_devpr_closes" == "yes" && -n "$_devpr_issue" ]]; then
@@ -127,13 +186,15 @@ _devpr_open() {
 * closes: ${_devpr_issue}"
     fi
 
-    # One commit under the host identity, no co-author, on the maintenance base.
+    # One commit by the original author, committed by you, no co-author, on the maintenance base.
     local _devpr_msgfile
     _devpr_msgfile=$(mktemp)
     trap 'rm -f "$_devpr_msgfile"' RETURN
-    printf '%s\n' "$_devpr_full_title" > "$_devpr_msgfile"
+    _devpr_commit_message "$_devpr_src" "${_devpr_base}..${_devpr_tip}" "$_devpr_full_title" \
+        "$_devpr_key" "$_devpr_issue" "$_devpr_closes" "$_devpr_merge_commit" > "$_devpr_msgfile"
     local _devpr_commit
-    _devpr_commit=$(_dev_commit_as_host "$_devpr_src" "$_devpr_tree" "$_devpr_msgfile" "" "$_devpr_base") || return 1
+    _devpr_commit=$(_dev_commit_as_host --author "$_devpr_an" "$_devpr_ae" "$_devpr_src" "$_devpr_tree" \
+        "$_devpr_msgfile" "$_devpr_adate" "$_devpr_base") || return 1
 
     local _devpr_pr_branch="backport-${_devpr_pr}-${_devpr_version}"
     echo "Pushing ${_devpr_pr_branch} to ${DEV_GHCR_USER}..."
@@ -419,8 +480,9 @@ _devpush_push() {
     # known, else the host's local branch of the same name (local, no PR).
     local -a _orig=()
     if [[ -n "$_pr" ]]; then
-        mapfile -t _orig < <(gh pr view "$_pr" --repo "$_key" --json commits \
-            --jq '.commits[] | (.messageHeadline + "\n\n" + (.messageBody // "")) | @base64' 2>/dev/null)
+        # Not gh pr view: it moves the end of a title over 72 characters to the body.
+        mapfile -t _orig < <(gh api --paginate "repos/${_key}/pulls/${_pr}/commits?per_page=100" \
+            --jq '.[].commit.message | @base64' 2>/dev/null)
     elif git -C "$_src" rev-parse -q --verify "refs/heads/${_head_ref}" >/dev/null 2>&1; then
         mapfile -t _orig < <(git -C "$_src" rev-list --reverse "refs/heads/${_head_ref}" --not "origin/${_base_ref}" 2>/dev/null \
             | while read -r _c; do git -C "$_src" log -1 --format=%B "$_c" | base64 -w0; echo; done)

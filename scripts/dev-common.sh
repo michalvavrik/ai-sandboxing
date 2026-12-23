@@ -235,12 +235,27 @@ _dev_run_agent() {
     return "$_dev_rc"
 }
 
+# Print stdin without the lines that name the automation account the way git does: by
+# its name, its address or its GitHub noreply address. Extra arguments go to grep.
+_dev_drop_automation() {
+    grep -viF -e "${DEV_AUTOMATION_NAME:?}" -e "${DEV_AUTOMATION_EMAIL:?}" \
+        -e "${DEV_AUTOMATION_USER:?}@users.noreply.github.com" "$@" || true
+}
+
 # Create a commit under the host git identity (author and committer = the repo's
 # user.name/user.email), signed when commit.gpgsign is set, with no extra trailers.
+# --author sets another author, empty values mean the host identity. These commits end
+# up in PRs, so message lines naming the automation account are dropped and a commit
+# that still names it is an error.
 # Echoes the new commit sha, or returns 1 when no identity is configured.
 # <author_date> may be empty (then the commit time is now).
-# Usage: _dev_commit_as_host <src_dir> <tree> <message-file> <author_date> <parent>...
+# Usage: _dev_commit_as_host [--author <name> <email>] <src_dir> <tree> <message-file> <author_date> <parent>...
 _dev_commit_as_host() {
+    local _dev_an="" _dev_ae=""
+    if [[ "$1" == "--author" ]]; then
+        _dev_an="$2" _dev_ae="$3"
+        shift 3
+    fi
     local _dev_src="$1" _dev_tree="$2" _dev_msgfile="$3" _dev_adate="$4"
     shift 4
     local _dev_cah_name _dev_cah_email
@@ -250,6 +265,9 @@ _dev_commit_as_host() {
         echo "Error: set git user.name and user.email in ${_dev_src} before committing" >&2
         return 1
     fi
+    if [[ -z "$_dev_an" || -z "$_dev_ae" ]]; then
+        _dev_an="$_dev_cah_name" _dev_ae="$_dev_cah_email"
+    fi
     local _dev_sign=()
     if [[ "$(git -C "$_dev_src" config --type=bool commit.gpgsign 2>/dev/null)" == "true" ]]; then
         _dev_sign=(-S)
@@ -258,13 +276,22 @@ _dev_commit_as_host() {
     for _dev_p in "$@"; do
         _dev_parents+=(-p "$_dev_p")
     done
-    local _dev_env=("GIT_AUTHOR_NAME=$_dev_cah_name" "GIT_AUTHOR_EMAIL=$_dev_cah_email"
+    local _dev_env=("GIT_AUTHOR_NAME=$_dev_an" "GIT_AUTHOR_EMAIL=$_dev_ae"
                     "GIT_COMMITTER_NAME=$_dev_cah_name" "GIT_COMMITTER_EMAIL=$_dev_cah_email")
     if [[ -n "$_dev_adate" ]]; then
         _dev_env+=("GIT_AUTHOR_DATE=$_dev_adate")
     fi
-    env "${_dev_env[@]}" git -C "$_dev_src" commit-tree "$_dev_tree" \
-        ${_dev_parents[@]+"${_dev_parents[@]}"} ${_dev_sign[@]+"${_dev_sign[@]}"} -F "$_dev_msgfile"
+    local _dev_msg _dev_new _dev_obj
+    _dev_msg=$(_dev_drop_automation < "$_dev_msgfile" | git stripspace) || return 1
+    # -m ends the message with exactly one newline, commit-tree -F does not.
+    _dev_new=$(env "${_dev_env[@]}" git -C "$_dev_src" commit-tree "$_dev_tree" \
+        ${_dev_parents[@]+"${_dev_parents[@]}"} ${_dev_sign[@]+"${_dev_sign[@]}"} -m "$_dev_msg") || return 1
+    _dev_obj=$(git -C "$_dev_src" cat-file commit "$_dev_new") || return 1
+    if [[ "$(_dev_drop_automation <<< "$_dev_obj")" != "$_dev_obj" ]]; then
+        echo "Error: the commit would name the automation account, refusing it (check git user.name and user.email in ${_dev_src})" >&2
+        return 1
+    fi
+    echo "$_dev_new"
 }
 
 _dev_podman_storage_gib() {

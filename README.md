@@ -215,7 +215,13 @@ The target branch comes from `-b`, or from the backport labels when you omit it.
 
 ### `dev pr open`
 
-`dev pr open [name]` opens the pull request from a finished backport container. It runs only deterministic code on the host, never an agent. It fetches the container's ported change, builds one commit under your host git identity with no co-author and no other author, pushes it to your fork, and opens the PR against the maintenance branch. The title is `[<X.Y>] <original title>` and the body is `* backports: <pr-url>`, plus `* closes: <issue-url>` for Keycloak. The commit is diffed against the maintenance-branch base the agent worked from, so the PR shows exactly the backport.
+`dev pr open [name]` opens the pull request from a finished backport container. It runs only deterministic code on the host, never an agent. It fetches the container's ported change, builds one commit with no co-author, pushes it to your fork, and opens the PR against the maintenance branch. The title is `[<X.Y>] <original title>` and the body is `* backports: <pr-url>`, plus `* closes: <issue-url>` for Keycloak. The commit is diffed against the maintenance-branch base the agent worked from, so the PR shows exactly the backport.
+
+The commit's author is the author of the original PR's first commit, with the original date. The committer is your host git identity. When the original change is yours, you are both.
+
+The commit has the same title as the PR. Its body has the bodies of the container's commits, their `(cherry picked from commit <sha>)` lines and your `Signed-off-by`. When the container's commits have no such line, it names the merge commit of the original PR. The link to the issue the original PR closes is restored where the container's commits mention it. For Keycloak it is added when they do not.
+
+The automation account never gets into the PR. Lines of the commit message that name it are dropped. The command stops before it pushes to your fork when the commit still names the account, or when `gh` is not logged in as `DEV_GHCR_USER`. `dev pr push`, `dev merge` and `dev squash` check their commits the same way.
 
 ### `dev pr resolve` and `dev pr push`
 

@@ -18,4 +18,4 @@ Report, in the file named below:
 - Anything that did not port cleanly, anything you dropped or changed, and anything that looks risky on this branch.
 - Questions, only where a choice genuinely needs the user. Do not stop for choices common sense settles, but still note them afterwards.
 
-Leave the ported change on this branch. Committing the cherry-pick is fine, because `dev pr` rebuilds the final commit on the host, so do not worry about the commit message or the author. Do not open a pull request and do not push. Never reference the original issue or PR number in a commit message.
+Leave the ported change committed on this branch, with the `(cherry picked from commit <sha>)` line that `git cherry-pick -x` adds. `dev pr open` turns your commits into one on the host. It replaces the title and the author and keeps the bodies of your commit messages, so write in them only what belongs in the pull request. Do not open a pull request and do not push. Never reference the original issue or PR number in a commit message.
