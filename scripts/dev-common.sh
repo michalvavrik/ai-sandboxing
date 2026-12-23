@@ -1364,10 +1364,19 @@ _dev_stop_if_was_stopped() {
     fi
 }
 
+# Commit the container's workspace and push it to <branch> on the automation
+# fork (dev-workspace-sync.sh). The image's sanitizer may be older than the
+# host's, so the container gets a copy.
 _dev_sync_workspace() {
     local _dev_name="$1"
     local _dev_branch="$2"
-    _dev_ssh_cmd "$_dev_name" "bash -s -- '${_dev_branch}'" \
+    local _dev_shown
+    # Without a source checkout, git -C "" reads the current directory's
+    # repository, the one dev see uses then.
+    _dev_shown=$(git -C "$(_dev_container_src_dir "$_dev_name")" \
+        rev-parse -q --verify "refs/dev-shown/${_dev_name}" 2>/dev/null) || _dev_shown=""
+    scp -q "${DEV_SCRIPTS_DIR}/dev-git-sanitize.sh" "${_dev_name}:/tmp/dev-git-sanitize.sh" || return 1
+    _dev_ssh_cmd "$_dev_name" "bash -s -- '${_dev_branch}' ${_dev_shown}" \
         < "${DEV_SCRIPTS_DIR}/dev-workspace-sync.sh"
 }
 

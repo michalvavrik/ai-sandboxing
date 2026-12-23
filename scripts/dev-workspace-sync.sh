@@ -1,9 +1,12 @@
 #!/bin/bash
 # Runs INSIDE a dev container (piped over SSH by _dev_sync_workspace) to stage
-# /workspace, commit a "WIP sync", and force-push it to the container's dev-auto
-# branch. DEV_WORKSPACE overrides the workspace dir (for tests).
+# /workspace, commit a "WIP sync", sanitize the messages of the commits made
+# here, and force-push it to the container's dev-auto branch. DEV_WORKSPACE
+# overrides the workspace dir (for tests).
 #
-#   dev-workspace-sync.sh [--repair] <branch>
+#   dev-workspace-sync.sh [--repair] <branch> [<shown>]
+#
+# <shown> is the commit dev show or dev . last gave the container, if any.
 #
 # Before syncing it repairs object-store/ref damage that an unclean microVM stop
 # can leave behind — git fsyncs neither refs nor loose objects by default, so a
@@ -17,7 +20,8 @@ if [[ "${1:-}" == "--repair" ]]; then
     _repair_only=true
     shift
 fi
-_branch="${1:?usage: dev-workspace-sync.sh [--repair] <branch>}"
+_branch="${1:?usage: dev-workspace-sync.sh [--repair] <branch> [<shown>]}"
+_shown="${2:-}"
 cd "${DEV_WORKSPACE:-/workspace}" || exit 1
 
 # Stale lock files (git interrupted: ssh dropped, VM killed). Nothing runs git
@@ -85,4 +89,25 @@ fi
 git add -A
 git reset HEAD -- .pr .issue .base .pnpm-store 2>/dev/null
 git diff --cached --quiet || git commit -m 'WIP sync'
+
+# Drop issue references and co-authors from the messages of the commits made
+# here, such as a cherry-picked backport (dev-git-sanitize.sh, copied to /tmp by
+# _dev_sync_workspace). All others keep their ids: commits by another committer,
+# upstream ones (the sandbox's own work may be among them, once merged) and those
+# up to <shown>, which dev see expects unchanged. Remote dev-auto branches only
+# hold copies of commits made here, so they do not count as upstream. Refs copied
+# from the host can outlive their objects, hence --ignore-missing.
+_sanitize_own_commits() {
+    local _head _own _new
+    _head=$(git rev-parse HEAD) || return 1
+    _own=$(git rev-list --ignore-missing --fixed-strings --committer="<$(git config user.email)>" "$_head" \
+        --not --exclude='*/dev-auto/*' --remotes $_shown $(cat .base 2>/dev/null)) || return 1
+    _new=$(bash /tmp/dev-git-sanitize.sh "$_head" $_own </dev/null) || return 1
+    [[ "$_new" == "$_head" ]] && return 0
+    # Given the old id, git refuses if the agent committed in the meantime.
+    git update-ref -m "dev: sanitize commit messages" HEAD "$_new" "$_head"
+}
+_sanitize_own_commits \
+    || echo "WARNING: could not drop issue references and co-authors from the commit messages, pushing them as they are" >&2
+
 git push -f origin "HEAD:refs/heads/${_branch}"

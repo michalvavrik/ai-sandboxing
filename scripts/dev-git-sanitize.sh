@@ -4,9 +4,12 @@
 # (#123, GH-123, owner/repo#123, https://github.com/owner/repo/issues/123) to
 # that issue, so a commit like "closes: https://github.com/org/repo/issues/123"
 # pushed to the automation fork would show up in the issue's timeline under the
-# automation account. Every commit that leaves the host for the automation fork
-# (dev show, dev ., the dev see backup) and every commit that enters a container
-# from GitHub (dev <pr-url>, dev <tree-url>) goes through this script first.
+# automation account. Co-authors are dropped as well: agents add themselves, and
+# a cherry-picked backport brings those of the original commit along.
+# Every commit that leaves the host for the automation fork (dev show, dev ., the
+# dev see backup), that enters a container from GitHub (dev <pr-url>, dev
+# <tree-url>) or that was made in a container and is pushed by a dev command
+# (dev-workspace-sync.sh) goes through this script first.
 #
 # Usage: dev-git-sanitize.sh [-C <repo>] <head> [<commit>...]
 #
@@ -27,6 +30,7 @@
 #   org/repo#123                            ->  org/repo issue 123
 #   #123                                    ->  issue 123
 #   GH-123, gh-123                          ->  GH 123, gh 123
+#   Co-authored-by: ... (any letter case)   ->  line dropped
 set -euo pipefail
 
 if [[ "${1:-}" == "-C" ]]; then
@@ -41,8 +45,11 @@ _san_head=$(git rev-parse --verify "${_san_head}^{commit}")
 # org/repo with an optional URL prefix (consumed, so no half URL is left).
 _san_repo='(https?://)?([A-Za-z0-9.-]*github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)'
 
+_san_co_author='^[[:space:]]*co-authored-by:'
+
 _san_sanitize_message() {
     sed -E \
+        -e "/${_san_co_author}/Id" \
         -e "s#${_san_repo}/issues/([0-9]+)#\\3 issue \\4#gI" \
         -e "s#${_san_repo}/pulls?/([0-9]+)#\\3 PR \\4#gI" \
         -e "s#${_san_repo}/discussions/([0-9]+)#\\3 discussion \\4#gI" \
@@ -129,6 +136,11 @@ for _san_c in "${_san_order[@]}"; do
 
     _san_new_body=$(printf '%s' "$_san_body" | _san_sanitize_message; printf x)
     _san_new_body="${_san_new_body%x}"
+    # Tidy the blank lines a dropped co-author leaves. Any other message must
+    # stay byte-identical, or its commit would get a new id for nothing.
+    if grep -qiE "$_san_co_author" <<<"$_san_body"; then
+        _san_new_body="$(git stripspace <<<"$_san_new_body")"$'\n'
+    fi
     if [[ "$_san_new_body" == "$_san_body" && "$_san_parents_changed" == false ]]; then
         _san_map["$_san_c"]="$_san_c"
         continue
@@ -154,6 +166,6 @@ for _san_c in "${_san_order[@]}"; do
 done
 
 if (( _san_rewritten > 0 )); then
-    echo "dev-git-sanitize: rewrote ${_san_rewritten} commit(s) to drop GitHub issue/PR references" >&2
+    echo "dev-git-sanitize: rewrote ${_san_rewritten} commit(s) to drop GitHub issue/PR references and co-authors" >&2
 fi
 echo "${_san_map[$_san_head]:-$_san_head}"

@@ -3,9 +3,10 @@
 # dev-auto/<name>/main on the automation fork, fetch it and check it out on the
 # host: afterwards the host branch dev-auto/<name>/main and its working tree
 # are exactly the container's workspace. Commits are kept as they are (no
-# squash, no rebase); `dev merge` / `dev squash` later turn them into your own
-# commit on in-review/<feature>. With -r, the last commits are then uncommitted
-# (git reset --soft) for review.
+# squash, no rebase), but those made in the container first lose issue references
+# and co-authors there (see dev-workspace-sync.sh); `dev merge` / `dev squash`
+# later turn them into your own commit on in-review/<feature>. With -r, the last
+# commits are then uncommitted (git reset --soft) for review.
 #
 # Nothing of the host is carried over. Whatever dev-auto/<name>/main had that
 # the container does not — its own commits, uncommitted changes while it is
