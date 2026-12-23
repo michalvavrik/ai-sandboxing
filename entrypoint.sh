@@ -634,22 +634,26 @@ AGENTSMD
     # Backport (first run only): check out the project's maintenance branch from
     # upstream as the working branch and prepare the original merged change for the
     # agent to port. No sanitizing here — this is upstream's own history.
-    # DEV_BACKPORT_* is set by dev-backport.sh.
+    # DEV_BACKPORT_* is set by dev-backport.sh. Both fetches are shallow: without
+    # --depth git downloads the branch's whole history (about 1M objects for
+    # Quarkus), which does not finish within the timeout.
     if [ -n "${DEV_BACKPORT_PR:-}" ] && [ "$_ws_first_run" = true ]; then
         if [ -n "${_gh_auth_pid:-}" ]; then wait "$_gh_auth_pid" 2>/dev/null || true; fi
         echo "Backport: checking out ${DEV_BACKPORT_BRANCH} for PR #${DEV_BACKPORT_PR}..."
         if runuser -u dev -- bash -c \
-            "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} git fetch --quiet upstream '${DEV_BACKPORT_BRANCH}' && git checkout -q -B '${_target_branch}' FETCH_HEAD"; then
+            "cd /workspace && timeout ${DEV_FIRST_RUN_NET_TIMEOUT} git fetch --quiet --depth 1 upstream '${DEV_BACKPORT_BRANCH}' && git checkout -q -B '${_target_branch}' FETCH_HEAD"; then
             # Reviews and dev pr diff the backport against the maintenance branch tip.
             runuser -u dev -- bash -c "cd /workspace && git rev-parse HEAD > .base" 2>/dev/null || true
             # The original merged commit, for the agent to inspect and cherry-pick.
-            if runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" git -C /workspace fetch --quiet upstream "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null; then
+            # Depth 2 includes its parents, which git show and cherry-pick diff against.
+            if runuser -u dev -- timeout "${DEV_FIRST_RUN_NET_TIMEOUT}" git -C /workspace fetch --quiet --depth 2 upstream "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null; then
                 runuser -u dev -- git -C /workspace update-ref refs/backport/source "$DEV_BACKPORT_MERGE_COMMIT" 2>/dev/null || true
             else
                 echo "WARNING: could not fetch the original commit ${DEV_BACKPORT_MERGE_COMMIT}; the agent must fetch it" >&2
             fi
             runuser -u dev -- bash -c "timeout ${DEV_FIRST_RUN_NET_TIMEOUT} gh pr view ${DEV_BACKPORT_PR} --repo ${DEV_TEMPLATE_KEY} 2>/dev/null | tr -d '\r' > /workspace/.pr" || true
-            runuser -u dev -- bash -c "cd /workspace && printf 'source_pr=%s\nmerge_commit=%s\ntarget_branch=%s\ntarget_version=%s\ncloses_issue=%s\n' '${DEV_BACKPORT_SOURCE_URL}' '${DEV_BACKPORT_MERGE_COMMIT}' '${DEV_BACKPORT_BRANCH}' '${DEV_BACKPORT_TARGET}' '${DEV_BACKPORT_ISSUE}' > .backport" || true
+            # DEV_BACKPORT_ISSUE is unset when the PR closes no issue.
+            runuser -u dev -- bash -c "cd /workspace && printf 'source_pr=%s\nmerge_commit=%s\ntarget_branch=%s\ntarget_version=%s\ncloses_issue=%s\n' '${DEV_BACKPORT_SOURCE_URL}' '${DEV_BACKPORT_MERGE_COMMIT}' '${DEV_BACKPORT_BRANCH}' '${DEV_BACKPORT_TARGET}' '${DEV_BACKPORT_ISSUE:-}' > .backport" || true
             runuser -u dev -- bash -c "grep -qxF '.backport' /workspace/.git/info/exclude 2>/dev/null || echo '.backport' >> /workspace/.git/info/exclude" || true
         else
             echo "WARNING: could not check out ${DEV_BACKPORT_BRANCH} for the backport" >&2

@@ -137,6 +137,7 @@ podman start "$_devbp_name" >/dev/null
 _dev_update_ssh_config "$_devbp_name"
 if ! _dev_wait_ssh "$_devbp_name"; then
     echo "Error: container '${_devbp_name}' did not become reachable via SSH in time" >&2
+    _dev_ssh_unreachable_hint "$_devbp_name" >&2
     exit 1
 fi
 _dev_lock_release
