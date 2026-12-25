@@ -18,7 +18,9 @@ _comp_cur="${_comp_words[_comp_cword]:-}"
 _comp_prev=""
 (( _comp_cword >= 1 )) && _comp_prev="${_comp_words[_comp_cword-1]}"
 
-_COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout use list pull sync install review follow backport pr news ."
+_COMP_COMMANDS="new enter recreate delete see show merge squash cp cpout run use list pull sync install review follow backport pr news ."
+# What dev run accepts after --then (_DEVRUN_THEN in dev-run.sh).
+_COMP_RUN_THEN="enter cp cpout see show merge squash review follow recreate delete"
 _COMP_AGENTS="claude bob agy"
 _COMP_MODELS="opus fable flash pro carbon"
 _COMP_LOOPS="normal best all off bob flash pro carbon opus fable"
@@ -95,6 +97,7 @@ _comp_pr_numbers() {
 case "$_comp_cur" in
     --auth-method=*) _comp_values "--auth-method=" $_COMP_AUTH; exit 0 ;;
     --pi=*)          _comp_values "--pi=" on off; exit 0 ;;
+    --name=*)        _comp_containers | sed 's/^/--name=/'; exit 0 ;;
     --agent=*)       _comp_values "--agent=" $_COMP_AGENTS; exit 0 ;;
     --model=*)       _comp_values "--model=" $_COMP_MODELS; exit 0 ;;
     --loop=*)
@@ -142,6 +145,23 @@ fi
 # ── Per-command candidates ────────────────────────────────────────────────────
 _comp_is_opt=false
 [[ "$_comp_cur" == -* ]] && _comp_is_opt=true
+
+# dev run: the words after its last --then are a dev subcommand of their own.
+if [[ "$_comp_cmd" == "run" ]]; then
+    _comp_then=0
+    for (( _comp_j = _comp_cmd_idx + 1; _comp_j < _comp_cword; _comp_j++ )); do
+        [[ "${_comp_words[_comp_j]}" == "--then" ]] && _comp_then=$_comp_j
+    done
+    if (( _comp_then > 0 )); then
+        if (( _comp_then == _comp_cword - 1 )); then
+            _comp_emit $_COMP_RUN_THEN
+            exit 0
+        fi
+        $_comp_is_opt && _comp_emit "--then"
+        _comp_cmd="${_comp_words[_comp_then + 1]}"
+        _comp_cmd_idx=$(( _comp_then + 1 ))
+    fi
+fi
 
 case "$_comp_cmd" in
     new)
@@ -211,6 +231,12 @@ case "$_comp_cmd" in
         if [[ "$_comp_prev" == "--to" ]]; then echo '%dirs'
         elif $_comp_is_opt; then _comp_emit "--to"
         else _comp_remote_paths
+        fi
+        ;;
+    run)
+        if [[ "$_comp_prev" == "--name" ]]; then _comp_containers
+        elif $_comp_is_opt; then _comp_emit "--name" "--then"
+        else echo '%files'
         fi
         ;;
     news)

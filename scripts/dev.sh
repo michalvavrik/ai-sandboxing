@@ -11,7 +11,7 @@
 #                                  (default: DEV_PI from config.local, else off)
 
 _dev_usage() {
-    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|use|list|pull|sync|install|review|follow|news|.|<url>}"
+    echo "Usage: dev {new|enter|recreate|delete|see|show|merge|squash|cp|cpout|run|use|list|pull|sync|install|review|follow|news|.|<url>}"
     echo ""
     echo "  new <name>     Create and enter a new dev container"
     echo "  enter [name]   Enter an existing container (starts it if stopped)"
@@ -34,6 +34,9 @@ _dev_usage() {
     echo "  pr list        List the open PRs you authored for the current project"
     echo "  cp [--to <dir>] <path>  Copy files/dirs into container (default: /tmp/workspace)"
     echo "  cpout [--to <dir>] <path> Copy files/dirs from container (default: cwd)"
+    echo "  run [--name <name>] <script> [args] [--then <subcommand> [args]]...  Run a script of yours in a"
+    echo "                 container (named after the script, created if missing), then dev subcommands"
+    echo "                 for it, e.g. --then cpout <path> --then delete (see dev run --help)"
     echo "  use <name>     Set current container without entering"
     echo "  list           List all dev containers"
     echo "  pull           Pull newer images and fetch project sources"
@@ -87,7 +90,7 @@ _dev_dispatch() {
     local _dev_cmd="$1"
     shift
     case "$_dev_cmd" in
-        new|enter|recreate|delete|see|show|merge|cp|cpout|review|follow|backport|pr)
+        new|enter|recreate|delete|see|show|merge|cp|cpout|run|review|follow|backport|pr)
             _dev_sub "dev-${_dev_cmd}.sh" "$@"
             ;;
         squash)

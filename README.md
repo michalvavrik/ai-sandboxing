@@ -109,6 +109,8 @@ dev cp --to /workspace f.patch # copy into a specific container directory
 dev cpout pom.xml          # copy from container (relative to /workspace)
 dev cpout /tmp/file.txt    # copy from container (absolute path)
 dev cpout --to ~/review src # copy from container into a specific host directory
+dev run ~/bin/setup.sh     # run a script of yours in container "setup", created if missing (see Running a script in a container)
+dev run job.sh --then cpout out.txt --then delete # same, then dev subcommands for that container, in order
 dev review fix-auth        # headless review in a named container — multi-model loop by default
 dev review --loop=off      # old single-agent review (--agent=claude|bob|agy, --model=opus|fable|flash|pro|carbon)
 dev review . --loop=best   # push the current project's branch first (like dev .), then a chosen loop profile
@@ -411,6 +413,26 @@ dev merge notes/lecture-03.md   # take one named file that replaces one of yours
 - Your directory may be a git repository of its own (history of your notes, no remote needed); the container gets it read-only with the rest, dev never uses it.
 - Host files show up root-owned in the VM: a file only you can read (mode 600) is not readable by the agents.
 - More containers for one directory: `dev new psychology-exam` (the name prefix picks the template).
+
+## Running a script in a container
+
+`dev run` runs a script of yours in a container and then runs `dev` subcommands for that container.
+The script is any file on the host. It needs no place in the image or in a repository.
+Use it for setup that does not belong in the image, such as installing tools, or for a whole job whose result you copy out.
+
+```bash
+dev run ~/bin/experimental-tools.sh                  # container experimental-tools: created if missing, the script runs there
+dev run ~/bin/experimental-tools.sh --then enter     # same, then enter the container
+dev run --name fix-auth ~/bin/experimental-tools.sh  # run it in the container fix-auth
+# an argument for the script, the result copied to the current directory, the container deleted
+dev run test.sh 'arg-1' --then cpout /tmp/example --then delete
+```
+
+- **Container.** `--name <container>` names it. Without `--name` it is the script's file name without the extension, where what a container name cannot hold becomes `-`. A container that does not exist is created like `dev new` creates it, with the same template detection. An existing one is used, and started when it is stopped.
+- **Script.** It is copied to `/tmp/workspace/` like `dev cp` copies it, so `dev recreate` carries it over. It runs as `dev` in `/workspace`, from a login shell. A script with a `#!` line runs by that interpreter, any other by bash. Arguments up to the first `--then` go to the script. In a terminal the script gets a terminal too. Otherwise it gets no input.
+- **`--then <subcommand> [args...]`.** Runs that `dev` subcommand for the container once the script has succeeded. Repeat it for more steps. They run in order, and the first that fails ends the command with its exit status. A failed script skips all steps, and `dev run` exits with the script's status. The subcommands are `enter`, `cp`, `cpout`, `see`, `show`, `merge`, `squash`, `review`, `follow`, `recreate` and `delete`.
+- **Afterwards.** A container that `dev run` started is stopped again at the end, also when the script fails or is interrupted. It becomes the current container.
+- `--auth-method=` and `--pi` are options of `dev` itself wherever they stand, so a script cannot get them as arguments.
 
 ## Headless review
 
