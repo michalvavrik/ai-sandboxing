@@ -183,6 +183,11 @@ _dev_sync_workspace "$_devsee_name" "$_devsee_branch"
 echo "Branch: ${_devsee_branch}"
 _dev_warn_if_backup_stale "$_devsee_name"
 
+# Back the agents' session state up to the agent-state repo when it changed, so a
+# later delete or loss recovers "what was left to do". Host-side; a no-op when
+# unchanged or for PR-review containers.
+_dev_agentstate_store_push "$_devsee_name" || true
+
 _dev_ensure_automation_remote "$_devsee_src" "$_devsee_repo"
 
 echo "Fetching from ${DEV_AUTOMATION_REMOTE}..."

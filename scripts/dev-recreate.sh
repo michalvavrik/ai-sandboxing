@@ -92,6 +92,10 @@ fi
 readonly _devrc_agents
 echo "Saved them to ${_devrc_agents} (kept ${DEV_BACKUP_MAX_AGE_DAYS} days)."
 
+# Also keep a copy in the agent-state repo (reusing the tarball just saved), so a
+# later delete or host loss can still recover it. Host-side, best-effort.
+_dev_agentstate_store_push "$_devrc_name" --force --tarball "$_devrc_agents" || true
+
 if [[ "$_devrc_study" != true ]]; then
     # The upstream commit the branch is based on (reviews diff against it) is
     # a file in the workspace; the fresh container gets the branch from the

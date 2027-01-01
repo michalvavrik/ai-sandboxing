@@ -2077,6 +2077,390 @@ _dev_prune_review_store() {
     rm -rf "$_tmp"
 }
 
+# ── Per-container agent-state store (the agent-state repo) ───────────────────
+# An agent's session state — transcripts, to-dos, memory (DEV_AGENT_STATE_PATHS,
+# minus DEV_AGENT_STATE_EXCLUDES) — lives only in the container's bounded disk.
+# dev recreate already saves and restores it, but a plain dev delete did not, so
+# deleting a container once lost the "what is left to do" that the /workspace
+# auto-backup never holds. This store keeps it: captured host-side from the live
+# container and pushed, one branch per container, to a PRIVATE repo on your own
+# account. dev delete pushes the latest (and drops it at once when the linked
+# issue/PR is already closed), dev see pushes when it changed, dev recreate pushes
+# what it saved; dev sync prunes a branch once its linked issue/PR is
+# closed/merged, or — with no linked issue — after DEV_AGENT_STATE_MAX_AGE_DAYS.
+#
+# Like the review store it is reached only host-side with your own git credentials
+# (never the automation key, the proxy or the container) and never pushed to a
+# public repo. A container only ever gets its OWN state back; it cannot reach the
+# store. Credential files are dropped at capture (DEV_AGENT_STATE_EXCLUDES).
+readonly DEV_AGENT_STATE_REPO="agent-state"
+readonly DEV_AGENT_STATE_MAX_AGE_DAYS=15
+
+# SSH URL of the store, under your account, your default host git identity (no
+# GIT_SSH_COMMAND override — not the automation key).
+_dev_agentstate_repo_url() {
+    echo "git@github.com:${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}.git"
+}
+
+# The branch that holds a container's state: state/<owner>/<repo>/<kind>/<id>.
+# kind issue|pull is keyed by the number, kind none by the container name.
+_dev_agentstate_store_ref() {
+    echo "state/${1}/${2}/${3}/${4}"
+}
+
+# Parse a store ref — bare, or with any refs/heads/ or refs/remotes/<x>/ prefix —
+# into "owner<TAB>repo<TAB>kind<TAB>id". issue/pull ids must be numeric. Non-zero,
+# no output, when it is not one.
+_dev_agentstate_parse_ref() {
+    [[ "$1" =~ (^|/)state/([^/]+)/([^/]+)/(issue|pull|none)/([^/]+)$ ]] || return 1
+    # Copy every group out before the inner =~ below overwrites BASH_REMATCH.
+    local _dev_owner="${BASH_REMATCH[2]}" _dev_repo="${BASH_REMATCH[3]}" _dev_kind="${BASH_REMATCH[4]}" _dev_id="${BASH_REMATCH[5]}"
+    if [[ "$_dev_kind" == issue || "$_dev_kind" == pull ]]; then
+        [[ "$_dev_id" =~ ^[0-9]+$ ]] || return 1
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id"
+}
+
+# The container name a store ref stands for, so dev state can find a container
+# that is already gone: an issue -> <repo>-<n>, a PR -> <repo>-pr-<n> (see
+# dev-issue.sh), otherwise the stored name itself.
+_dev_agentstate_ref_container_name() {
+    case "$3" in
+        issue) echo "${2}-${4}" ;;
+        pull)  echo "${2}-pr-${4}" ;;
+        *)     echo "$4" ;;
+    esac
+}
+
+# Whether a dev-see capture is worth pushing: a forced push always is; otherwise
+# only when the state's signature changed (an empty or absent signature counts as
+# changed, so nothing is skipped on doubt). Echoes push | skip.
+_dev_agentstate_should_push() {
+    local _dev_cur="$1" _dev_last="$2" _dev_force="${3:-false}"
+    if [[ "$_dev_force" == true ]]; then echo push; return 0; fi
+    if [[ -n "$_dev_cur" && "$_dev_cur" == "$_dev_last" ]]; then echo skip; else echo push; fi
+}
+
+# Visibility of the store via the host gh (authed as you): private | public |
+# unknown. Only a confirmed-public repo blocks a push.
+_dev_agentstate_private_state() {
+    local _dev_priv
+    _dev_priv=$(gh repo view "${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" --json isPrivate --jq '.isPrivate' 2>/dev/null) || _dev_priv=""
+    case "$_dev_priv" in
+        true)  echo private ;;
+        false) echo public ;;
+        *)     echo unknown ;;
+    esac
+}
+
+# Ensure the private agent-state repo exists on your account. Host-side and
+# idempotent; dev install calls it. Echoes: exists | created | failed.
+_dev_agentstate_ensure_repo() {
+    if gh repo view "${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" >/dev/null 2>&1; then
+        echo exists
+        return 0
+    fi
+    if gh repo create "${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" --private \
+        --description "dev-sandbox: per-container agent session state, recoverable after delete" >/dev/null 2>&1; then
+        echo created
+        return 0
+    fi
+    echo failed
+    return 1
+}
+
+# The issue number a container was created for (dev-issue.sh's issue path sets
+# DEV_ISSUE_NUMBER), empty when it is not an issue container.
+_dev_container_issue_number() {
+    podman inspect --format '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$1" 2>/dev/null \
+        | sed -n 's/^DEV_ISSUE_NUMBER=//p' || true
+}
+
+# The store-ref parts of a live container — "owner<TAB>repo<TAB>kind<TAB>id". A PR
+# container keys by its PR number, an issue container by its issue number, anything
+# else by the container name (kind none). Non-zero when the template key has no
+# owner/repo.
+_dev_agentstate_container_ref() {
+    local _dev_name="$1" _dev_tkey _dev_owner _dev_repo _dev_pr _dev_issue
+    _dev_tkey=$(_dev_container_template_key "$_dev_name")
+    _dev_owner="${_dev_tkey%%/*}"
+    _dev_repo="${_dev_tkey#*/}"
+    [[ -n "$_dev_owner" && -n "$_dev_repo" && "$_dev_owner" != "$_dev_repo" ]] || return 1
+    _dev_pr=$(_dev_container_pr_number "$_dev_name")
+    _dev_issue=$(_dev_container_issue_number "$_dev_name")
+    if [[ "$_dev_pr" =~ ^[0-9]+$ ]]; then
+        printf '%s\t%s\t%s\t%s\n' "$_dev_owner" "$_dev_repo" pull "$_dev_pr"
+    elif [[ "$_dev_issue" =~ ^[0-9]+$ ]]; then
+        printf '%s\t%s\t%s\t%s\n' "$_dev_owner" "$_dev_repo" issue "$_dev_issue"
+    else
+        printf '%s\t%s\t%s\t%s\n' "$_dev_owner" "$_dev_repo" none "$_dev_name"
+    fi
+}
+
+# The state of a live container's linked issue/PR, read host-side with your own
+# gh: CLOSED | MERGED | OPEN | NONE | UNKNOWN (gh unreachable).
+_dev_agentstate_linked_state() {
+    local _dev_name="$1" _dev_parsed _dev_owner _dev_repo _dev_kind _dev_id _dev_state
+    _dev_parsed=$(_dev_agentstate_container_ref "$_dev_name") || { echo UNKNOWN; return 0; }
+    IFS=$'\t' read -r _dev_owner _dev_repo _dev_kind _dev_id <<< "$_dev_parsed"
+    case "$_dev_kind" in
+        issue) _dev_state=$(gh issue view "$_dev_id" --repo "${_dev_owner}/${_dev_repo}" --json state --jq '.state' 2>/dev/null) || _dev_state="" ;;
+        pull)  _dev_state=$(gh pr view "$_dev_id" --repo "${_dev_owner}/${_dev_repo}" --json state --jq '.state' 2>/dev/null) || _dev_state="" ;;
+        *)     echo NONE; return 0 ;;
+    esac
+    [[ -n "$_dev_state" ]] && echo "${_dev_state^^}" || echo UNKNOWN
+}
+
+# Host path of a container's last-pushed state signature (the dev-see hash-guard).
+_dev_agentstate_sig_path() {
+    echo "${DEV_STUDY_SAVE_DIR}/${1}.agents.sig"
+}
+
+# A cheap signature (path, size, mtime of every kept file) of a running
+# container's agent state, so dev see can skip a push when nothing changed.
+_dev_agentstate_sig() {
+    local _dev_name="$1" _dev_list="" _dev_p
+    for _dev_p in "${DEV_AGENT_STATE_PATHS[@]}"; do _dev_list+=" ${_dev_p}"; done
+    _dev_ssh_cmd "$_dev_name" \
+        "cd / && for p in${_dev_list}; do [ -e \"\$p\" ] && find \"\$p\" -type f -printf '%p %s %T@\n'; done 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d' ' -f1" \
+        < /dev/null 2>/dev/null
+}
+
+# A short, deterministic "what was left to do" for a running container, generated
+# INSIDE it by dev-agent-state-view.sh (no agent). Sanitised on the way out.
+# Best-effort: empty when it cannot be produced.
+_dev_agentstate_view_capture() {
+    local _dev_name="$1"
+    scp -q "${DEV_SCRIPTS_DIR}/dev-agent-state-view.sh" "${_dev_name}:/tmp/dev-agent-state-view.sh" 2>/dev/null || return 0
+    _dev_ssh_cmd "$_dev_name" "bash /tmp/dev-agent-state-view.sh" < /dev/null 2>/dev/null | _dev_sanitize_review_text
+}
+
+# Capture the agent state of running container <name> and push it to the store,
+# one branch per container, latest only (force-pushed). --force pushes even when
+# unchanged (dev delete, dev recreate); without it the push is skipped when the
+# signature matches the last one (dev see). --tarball <path> reuses a tarball dev
+# recreate already made instead of capturing again (and is left in place).
+# Host-side with your own git credentials. Best-effort — never blocks the caller.
+# Skips study and PR-review containers, and refuses a public store.
+_dev_agentstate_store_push() {
+    local _dev_name="$1"; shift
+    local _dev_force=false _dev_tarball=""
+    while (( $# > 0 )); do
+        case "$1" in
+            --force)   _dev_force=true ;;
+            --tarball) _dev_tarball="${2:-}"; shift ;;
+        esac
+        shift
+    done
+    _dev_container_is_study "$_dev_name" && return 0
+    _dev_container_is_pr_review "$_dev_name" && return 0
+
+    local _dev_parsed _dev_owner _dev_repo _dev_kind _dev_id
+    _dev_parsed=$(_dev_agentstate_container_ref "$_dev_name") || return 0
+    IFS=$'\t' read -r _dev_owner _dev_repo _dev_kind _dev_id <<< "$_dev_parsed"
+
+    # Skip an unchanged state (unless forced); the signature is recorded only
+    # after a successful push, so a failed push is retried next time.
+    local _dev_sig _dev_sigfile _dev_last=""
+    _dev_sigfile=$(_dev_agentstate_sig_path "$_dev_name")
+    _dev_sig=$(_dev_agentstate_sig "$_dev_name") || _dev_sig=""
+    [[ -f "$_dev_sigfile" ]] && _dev_last=$(cat "$_dev_sigfile" 2>/dev/null)
+    [[ "$(_dev_agentstate_should_push "$_dev_sig" "$_dev_last" "$_dev_force")" == push ]] || return 0
+
+    if [[ "$(_dev_agentstate_private_state)" == public ]]; then
+        echo "WARNING: ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO} is PUBLIC — refusing to save agent state there. Make it private." >&2
+        return 0
+    fi
+
+    # Reuse dev recreate's tarball when given; otherwise capture now (and remove
+    # the one we made after the push — the store holds it).
+    local _dev_made_tarball=false
+    if [[ -z "$_dev_tarball" || ! -s "$_dev_tarball" ]]; then
+        _dev_tarball=$(_dev_save_agent_state "$_dev_name") || return 0
+        _dev_made_tarball=true
+    fi
+    [[ -s "$_dev_tarball" ]] || { [[ "$_dev_made_tarball" == true ]] && rm -f "$_dev_tarball"; return 0; }
+
+    local _dev_view _dev_ref _dev_url _dev_tmp _dev_rc=0
+    _dev_view=$(_dev_agentstate_view_capture "$_dev_name") || _dev_view=""
+    _dev_ref=$(_dev_agentstate_store_ref "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id")
+    _dev_url=$(_dev_agentstate_repo_url)
+    _dev_tmp=$(mktemp -d)
+    (
+        cd "$_dev_tmp" || exit 1
+        git init -q
+        cp "$_dev_tarball" state.tar.gz
+        printf '%s\n' "$_dev_view" > view.md
+        {
+            printf 'template_key=%s/%s\n' "$_dev_owner" "$_dev_repo"
+            printf 'kind=%s\n' "$_dev_kind"
+            printf 'id=%s\n' "$_dev_id"
+            printf 'container=%s\n' "$_dev_name"
+            printf 'captured=%s\n' "$(date +%s)"
+        } > meta
+        git add state.tar.gz view.md meta
+        git -c user.name="dev-sandbox" -c user.email="dev-sandbox@localhost" \
+            commit -q -m "state ${_dev_name}"
+        git push -q -f "$_dev_url" "HEAD:refs/heads/${_dev_ref}"
+    ) || _dev_rc=$?
+    rm -rf "$_dev_tmp"
+
+    if (( _dev_rc == 0 )); then
+        # Drop a tarball we made only now that the store holds it; a tarball dev
+        # recreate passed in (--tarball) is left for its own restore.
+        [[ "$_dev_made_tarball" == true ]] && rm -f "$_dev_tarball"
+        mkdir -p "$(dirname "$_dev_sigfile")"
+        printf '%s' "$_dev_sig" > "$_dev_sigfile"
+        echo "Saved the agents' session state to ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO} (${_dev_ref})."
+    elif [[ "$_dev_made_tarball" == true ]]; then
+        # Keep the tarball as a fallback (dev delete has no other copy); dev sync
+        # prunes it after DEV_BACKUP_MAX_AGE_DAYS. Restore it with _dev_restore_agent_state.
+        echo "WARNING: could not save the agents' session state to ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO} — it stays in ${_dev_tarball}" >&2
+    else
+        echo "WARNING: could not save the agents' session state to ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO} — skipped" >&2
+    fi
+    return 0
+}
+
+# Drop a container's stored state at once (dev delete, when the linked issue/PR is
+# already closed). Host-side, best-effort, no-op when nothing is stored.
+_dev_agentstate_store_drop() {
+    local _dev_name="$1" _dev_parsed _dev_owner _dev_repo _dev_kind _dev_id _dev_ref _dev_url
+    _dev_parsed=$(_dev_agentstate_container_ref "$_dev_name") || return 0
+    IFS=$'\t' read -r _dev_owner _dev_repo _dev_kind _dev_id <<< "$_dev_parsed"
+    _dev_ref=$(_dev_agentstate_store_ref "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id")
+    _dev_url=$(_dev_agentstate_repo_url)
+    git ls-remote "$_dev_url" "refs/heads/${_dev_ref}" 2>/dev/null | grep -q . || return 0
+    if git push -q "$_dev_url" --delete "refs/heads/${_dev_ref}" 2>/dev/null; then
+        echo "Linked issue/PR closed — dropped the stored agent state (${_dev_ref})."
+    else
+        echo "WARNING: could not drop the stored agent state (${_dev_ref})" >&2
+    fi
+    rm -f "$(_dev_agentstate_sig_path "$_dev_name")"
+    return 0
+}
+
+# Print a container's stored view.md (the "what was left to do") to stdout.
+# Non-zero, no output, when there is none. Host-side, your own git credentials.
+_dev_agentstate_view_fetch() {
+    local _dev_owner="$1" _dev_repo="$2" _dev_kind="$3" _dev_id="$4" _dev_ref _dev_url _dev_tmp _dev_content
+    _dev_ref=$(_dev_agentstate_store_ref "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id")
+    _dev_url=$(_dev_agentstate_repo_url)
+    _dev_tmp=$(mktemp -d)
+    _dev_content=""
+    if git -C "$_dev_tmp" init -q \
+        && git -C "$_dev_tmp" fetch -q --depth 1 "$_dev_url" "refs/heads/${_dev_ref}" 2>/dev/null; then
+        _dev_content=$(git -C "$_dev_tmp" show FETCH_HEAD:view.md 2>/dev/null) || _dev_content=""
+    fi
+    rm -rf "$_dev_tmp"
+    [[ -n "$_dev_content" ]] || return 1
+    printf '%s\n' "$_dev_content"
+}
+
+# Fetch a container's stored state.tar.gz to <dest-file>. Non-zero when there is
+# none. Host-side, your own git credentials.
+_dev_agentstate_tarball_fetch() {
+    local _dev_owner="$1" _dev_repo="$2" _dev_kind="$3" _dev_id="$4" _dev_dest="$5" _dev_ref _dev_url _dev_tmp _dev_rc=1
+    _dev_ref=$(_dev_agentstate_store_ref "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id")
+    _dev_url=$(_dev_agentstate_repo_url)
+    _dev_tmp=$(mktemp -d)
+    if git -C "$_dev_tmp" init -q \
+        && git -C "$_dev_tmp" fetch -q --depth 1 "$_dev_url" "refs/heads/${_dev_ref}" 2>/dev/null \
+        && git -C "$_dev_tmp" show FETCH_HEAD:state.tar.gz > "$_dev_dest" 2>/dev/null \
+        && [[ -s "$_dev_dest" ]]; then
+        _dev_rc=0
+    fi
+    rm -rf "$_dev_tmp"
+    return "$_dev_rc"
+}
+
+# Find the stored ref whose container name is <name> — "owner<TAB>repo<TAB>kind
+# <TAB>id" — so dev state can show a container that is already gone. Host-side.
+_dev_agentstate_resolve_ref_from_store() {
+    local _dev_name="$1" _dev_url _dev_tmp _dev_ref _dev_parsed _dev_o _dev_r _dev_k _dev_id _dev_hit=""
+    _dev_url=$(_dev_agentstate_repo_url)
+    _dev_tmp=$(mktemp -d)
+    if git -C "$_dev_tmp" init -q \
+        && git -C "$_dev_tmp" fetch -q --depth 1 "$_dev_url" '+refs/heads/state/*:refs/remotes/st/state/*' 2>/dev/null; then
+        while read -r _dev_ref; do
+            _dev_parsed=$(_dev_agentstate_parse_ref "$_dev_ref") || continue
+            IFS=$'\t' read -r _dev_o _dev_r _dev_k _dev_id <<< "$_dev_parsed"
+            if [[ "$(_dev_agentstate_ref_container_name "$_dev_o" "$_dev_r" "$_dev_k" "$_dev_id")" == "$_dev_name" ]]; then
+                _dev_hit=$(printf '%s\t%s\t%s\t%s' "$_dev_o" "$_dev_r" "$_dev_k" "$_dev_id")
+                break
+            fi
+        done < <(git -C "$_dev_tmp" for-each-ref --format='%(refname)' 'refs/remotes/st/' 2>/dev/null)
+    fi
+    rm -rf "$_dev_tmp"
+    [[ -n "$_dev_hit" ]] || return 1
+    printf '%s\n' "$_dev_hit"
+}
+
+# Restore a running container's OWN stored state back into it (the ref is derived
+# from the container, so no other container's state can reach it). Best-effort.
+_dev_agentstate_restore_from_store() {
+    local _dev_name="$1" _dev_parsed _dev_owner _dev_repo _dev_kind _dev_id _dev_tar _dev_rc
+    _dev_parsed=$(_dev_agentstate_container_ref "$_dev_name") || return 1
+    IFS=$'\t' read -r _dev_owner _dev_repo _dev_kind _dev_id <<< "$_dev_parsed"
+    _dev_tar=$(mktemp --suffix=.tar.gz)
+    if ! _dev_agentstate_tarball_fetch "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id" "$_dev_tar"; then
+        rm -f "$_dev_tar"
+        return 1
+    fi
+    _dev_restore_agent_state "$_dev_name" "$_dev_tar"
+    _dev_rc=$?
+    rm -f "$_dev_tar"
+    return "$_dev_rc"
+}
+
+# Drop stored agent state nothing needs any more: the linked issue/PR is merged or
+# closed, or — with no linked issue — the state is older than
+# DEV_AGENT_STATE_MAX_AGE_DAYS. Runs from dev sync, host-side with your own git
+# credentials. One batched shallow fetch gives every branch's tip date; gh gives
+# each linked issue/PR's state (a gh failure never deletes on closed grounds —
+# only the age catch-all applies then). The store spans every upstream, so this
+# runs once, not per template. Reuses _dev_review_prune_decision.
+_dev_prune_agent_state_store() {
+    local _dev_url _dev_tmp _dev_now _dev_max _dev_parsed _dev_owner _dev_repo _dev_kind _dev_id
+    local _dev_state _dev_age _dev_date _dev_ref _dev_decision
+    local _dev_delete=()
+    _dev_url=$(_dev_agentstate_repo_url)
+    _dev_now=$(date +%s)
+    _dev_max=$(( DEV_AGENT_STATE_MAX_AGE_DAYS * 86400 ))
+    _dev_tmp=$(mktemp -d)
+
+    if ! git -C "$_dev_tmp" init -q \
+        || ! git -C "$_dev_tmp" fetch -q --depth 1 "$_dev_url" '+refs/heads/state/*:refs/remotes/st/state/*' 2>/dev/null; then
+        rm -rf "$_dev_tmp"
+        return 0   # empty or unreachable store — nothing to prune
+    fi
+
+    echo "Pruning stored agent state in ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}..."
+    while read -r _dev_date _dev_ref; do
+        [[ -n "$_dev_ref" && -n "$_dev_date" ]] || continue
+        _dev_parsed=$(_dev_agentstate_parse_ref "$_dev_ref") || continue
+        IFS=$'\t' read -r _dev_owner _dev_repo _dev_kind _dev_id <<< "$_dev_parsed"
+        case "$_dev_kind" in
+            issue) _dev_state=$(gh issue view "$_dev_id" --repo "${_dev_owner}/${_dev_repo}" --json state --jq '.state' 2>/dev/null) || _dev_state="UNKNOWN" ;;
+            pull)  _dev_state=$(gh pr view "$_dev_id" --repo "${_dev_owner}/${_dev_repo}" --json state --jq '.state' 2>/dev/null) || _dev_state="UNKNOWN" ;;
+            *)     _dev_state="NONE" ;;
+        esac
+        [[ -n "$_dev_state" ]] || _dev_state="UNKNOWN"
+        _dev_age=$(( _dev_now - _dev_date ))
+        _dev_decision=$(_dev_review_prune_decision "$_dev_state" "$_dev_age" "$_dev_max")
+        if [[ "$_dev_decision" == delete ]]; then
+            echo "  ${_dev_owner}/${_dev_repo} ${_dev_kind} ${_dev_id} — ${_dev_state}, $(( _dev_age / 86400 ))d — deleting"
+            _dev_delete+=("refs/heads/$(_dev_agentstate_store_ref "$_dev_owner" "$_dev_repo" "$_dev_kind" "$_dev_id")")
+        fi
+    done < <(git -C "$_dev_tmp" for-each-ref --format='%(committerdate:unix) %(refname)' 'refs/remotes/st/' 2>/dev/null)
+
+    if (( ${#_dev_delete[@]} > 0 )); then
+        git -C "$_dev_tmp" push -q "$_dev_url" --delete "${_dev_delete[@]}" 2>/dev/null \
+            || echo "WARNING: could not delete some stored agent state in ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" >&2
+    fi
+    rm -rf "$_dev_tmp"
+}
+
 # ── Branch lifecycle functions ────────────────────────────────────────────────
 
 readonly DEV_BACKUP_MAX_AGE_DAYS=20

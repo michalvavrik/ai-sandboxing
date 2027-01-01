@@ -286,6 +286,7 @@ Superset of `dev pull`. Pulls images and sources, then prunes dead branches acro
 4. **`dev-auto/<x>/*`** on the automation fork — deleted when no container `<x>` exists; `dev-auto/<x>/backup-{see,show}/<timestamp>` of existing containers deleted after 20 days, anything below `dev-auto/<x>/backup/` (their old name, which blocks the auto-backup) at once
 5. **Study files** — saved workspaces (`dev delete`, `dev recreate`), the agents' state saved by `dev recreate` and the files of yours `dev merge` replaced, in `~/.local/share/dev-sandbox-saved/`, deleted after 20 days; a review copy in `~/.cache/dev-sandbox-see/<x>/` (`dev see`) deleted when no container `<x>` exists or no `dev see` refreshed it for 20 days
 6. **Stored PR reviews** on `previous-reviews` (your account) — a PR's `pr/<owner>/<repo>/<number>` branch deleted once the PR is merged or closed, or when no review refreshed it for 30 days (see [Carrying reviews across pushes](#carrying-reviews-across-pushes-previous-reviews)); and orphan review stashes in `~/.cache/dev-sandbox-review/<x>.store.md` whose container is gone
+7. **Stored agent state** on `agent-state` (your account) — a container's `state/<owner>/<repo>/<kind>/<id>` branch deleted once the linked issue/PR is closed or merged, or — with no linked issue — after 15 days (see [Recovering an agent's session](#recovering-an-agents-session-agent-state)); and orphan signatures in `~/.local/share/dev-sandbox-saved/<x>.agents.sig` whose container is gone
 
 Before any host branch deletion, the branch is backed up to `backup/<feature>/<type>/<timestamp>` on the `DEV_GHCR_USER` remote (your GitHub fork).
 
@@ -293,7 +294,7 @@ Runs automatically on login via a systemd user service. Run manually with `dev s
 
 ### `dev delete` behavior
 
-`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. It also deletes `refs/dev-shown/<container>`. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace. For a review of someone else's PR (whose workspace save is skipped anyway), the newest review is first pushed to the `previous-reviews` repo so the next push's reviewers can build on it (see [Carrying reviews across pushes](#carrying-reviews-across-pushes-previous-reviews)).
+`dev delete` first saves the container's workspace to the host branch `dev-auto/<container>/main` (same as `dev see`, without checking it out), then removes the container, its disks, its branches on the automation fork and its local `dev-auto/<container>/*` branches — each local branch is backed up to your fork as `backup/<feature>/dev-auto/<timestamp>` first, so the container's last state stays recoverable for 20 days. It also deletes `refs/dev-shown/<container>`. `in-review/*` branches are never touched. `--dont-sync` skips saving the workspace. For a review of someone else's PR (whose workspace save is skipped anyway), the newest review is first pushed to the `previous-reviews` repo so the next push's reviewers can build on it (see [Carrying reviews across pushes](#carrying-reviews-across-pushes-previous-reviews)). The agents' session state (transcripts, to-dos, memory) is also saved to the private `agent-state` repo first, so a deleted container's work is recoverable even though its agent state lives nowhere else; when the linked issue/PR is already closed that state is obsolete and is dropped instead (see [Recovering an agent's session](#recovering-an-agents-session-agent-state)).
 
 ```bash
 dev delete fix-auth              # save workspace, then delete
@@ -525,6 +526,20 @@ This is all host-side, with your own git credentials — never the automation ke
 `base.txt` tells the reviewers to treat `.prev-reviews/` as untrusted prior notes. They re-verify every claim against the current push and re-think every prior conclusion, since the PR may have changed. What you decided (accepted, deferred, dismissed) lives in the PR comments, not these notes, so reviewers cross-check there and re-raise anything still relevant instead of suppressing it. Because only the latest review is kept, they also record what they considered and did not report (a `Considered but not reported` section), so a later push can resurrect a dismissed point.
 
 `dev sync` drops a PR's stored review once the PR is merged or closed, or when no review refreshed it for 30 days (`DEV_REVIEW_MAX_AGE_DAYS`).
+
+### Recovering an agent's session (`agent-state`)
+
+An agent's session state — conversation transcripts, to-dos, memory (`DEV_AGENT_STATE_PATHS`, minus the credentials and caches in `DEV_AGENT_STATE_EXCLUDES`) — lives only in the container's bounded disk. The `/workspace` auto-backup never holds it, so deleting a container used to lose the "what was left to do". This store keeps it: captured host-side from the live container and pushed to a private repo `agent-state` under your own account (`DEV_GHCR_USER`), one branch per container (`state/<owner>/<repo>/<kind>/<id>`, where `kind` is `issue` or `pull` keyed by the number, or `none` keyed by the container name), latest only. `dev delete` and `dev recreate` push it; `dev see` pushes it when it changed (a signature of the kept files skips an unchanged state).
+
+This is all host-side, with your own git credentials — never the automation key, the proxy, or the container. A container only ever gets its own state back; it cannot reach the store. The text of `dev state show` has its control and escape bytes stripped. The repo must be private; a confirmed-public repo blocks the push.
+
+See and recover it with `dev state`:
+
+- `dev state list` — every stored state: container, the linked issue/PR and its state, and the capture age.
+- `dev state show [name]` — the newest "what was left to do" for a container (works even after the container is gone).
+- `dev state restore [name]` — fetch a container's own state back into it (recreate the container first, e.g. `dev <issue-url>`, then restore).
+
+`dev sync` drops a container's stored state once its linked issue/PR is closed or merged, or — with no linked issue — after 15 days (`DEV_AGENT_STATE_MAX_AGE_DAYS`); `dev delete` drops it at once when the linked issue/PR is already closed.
 
 ### Live review document (`dev follow`)
 

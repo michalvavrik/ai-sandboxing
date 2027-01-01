@@ -16,6 +16,7 @@ for _devdel_arg in "$@"; do
             echo "A PR-review container (a review of someone else's PR) skips the save and backup"
             echo "automatically: its workspace is disposable and your in-review/* work is untouched."
             echo "Its newest review is pushed to the ${DEV_REVIEWS_REPO} repo first, for the next push's reviewers."
+            echo "The agents' session state is saved to the ${DEV_AGENT_STATE_REPO} repo first (dropped there if the linked issue/PR is already closed); 'dev state' recovers it."
             echo "A study container's workspace is saved to ${DEV_STUDY_SAVE_DIR}/<name>-<timestamp>-*.tar.gz"
             echo "instead (kept ${DEV_BACKUP_MAX_AGE_DAYS} days); --dont-sync skips that too."
             exit 0
@@ -46,6 +47,26 @@ _dev_container_is_pr_review "$_devdel_name" && _devdel_pr_review=true
 # the next push's reviewers can build on it (host-side push, see
 # _dev_review_store_push). No-op for non-PR-review containers; never blocks delete.
 _dev_review_store_push "$_devdel_name" || true
+
+# Save the agents' session state (transcripts, to-dos, memory) to the agent-state
+# repo before the container goes — a plain delete otherwise loses it, since the
+# /workspace auto-backup never holds it. When the linked issue/PR is already
+# closed the state is obsolete, so drop it at once instead. Host-side, see
+# _dev_agentstate_store_push. Skipped during dev recreate (it saves its own) and
+# for study/PR-review containers; --dont-sync skips the save (but still drops an
+# obsolete one).
+if [[ "${DEV_SKIP_BRANCH_CLEANUP:-}" != "1" && "$_devdel_study" != true && "$_devdel_pr_review" != true ]]; then
+    case "$(_dev_agentstate_linked_state "$_devdel_name")" in
+        CLOSED|MERGED)
+            _dev_agentstate_store_drop "$_devdel_name" || true
+            ;;
+        *)
+            if [[ "$_devdel_sync" == true ]] && _dev_ensure_running "$_devdel_name"; then
+                _dev_agentstate_store_push "$_devdel_name" --force || true
+            fi
+            ;;
+    esac
+fi
 
 # A study container's workspace exists nowhere else (no git branch): save it
 # to a tarball first, and do not delete when that fails (--dont-sync does).

@@ -106,6 +106,13 @@ done < "$_devsync_conf"
 # so this runs once, not per template.
 _dev_prune_review_store || true
 
+# ── Drop stored agent state for closed/merged or long-stale containers ────────
+# The agent-state repo also spans every upstream (branch names carry
+# owner/repo/kind/id), so this too runs once, not per template. A branch goes once
+# its linked issue/PR is closed/merged, or — with no linked issue — after
+# DEV_AGENT_STATE_MAX_AGE_DAYS.
+_dev_prune_agent_state_store || true
+
 # ── Files of study containers on the host ────────────────────────────────────
 # Saved workspaces (dev delete, dev recreate) and the files of yours dev merge
 # replaced are kept DEV_BACKUP_MAX_AGE_DAYS. A review copy (dev see) goes when
@@ -135,6 +142,14 @@ for _devsync_stash in "$_devsync_review_dir"/*.store.md; do
         rm -f "$_devsync_stash"
         echo "  Removed orphan review stash for ${_devsync_sc}"
     fi
+done
+
+# Orphaned agent-state signatures (the dev-see hash-guard marker) whose container
+# is gone; a same-named new container recomputes its own anyway.
+for _devsync_sig in "$DEV_STUDY_SAVE_DIR"/*.agents.sig; do
+    [[ -e "$_devsync_sig" ]] || continue
+    _devsync_sc="$(basename "$_devsync_sig" .agents.sig)"
+    _dev_container_exists "$_devsync_sc" || rm -f "$_devsync_sig"
 done
 
 echo "Branch sync complete."

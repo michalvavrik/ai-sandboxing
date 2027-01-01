@@ -368,6 +368,16 @@ case "$(_dev_reviews_ensure_repo)" in
     *)       echo "WARNING: could not create ${DEV_GHCR_USER}/${DEV_REVIEWS_REPO} — create it manually and keep it private." >&2 ;;
 esac
 
+# Private per-container agent-state store on your account. dev delete/see/recreate
+# push the agents' session state (transcripts, to-dos, memory) here so a deleted
+# container's work is recoverable; dev sync prunes it. Host-side only — the
+# container and proxy never touch it. See README.
+case "$(_dev_agentstate_ensure_repo)" in
+    exists)  echo "Agent-state store repo already exists: ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" ;;
+    created) echo "Created private agent-state store repo: ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO}" ;;
+    *)       echo "WARNING: could not create ${DEV_GHCR_USER}/${DEV_AGENT_STATE_REPO} — create it manually and keep it private." >&2 ;;
+esac
+
 echo "Pulling dev image (first time may take a few minutes)..."
 podman pull --policy missing "$DEV_IMAGE"
 echo "Dev image ready."
